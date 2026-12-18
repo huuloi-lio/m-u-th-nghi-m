@@ -30,6 +30,8 @@ export interface LabUiState {
   scaleReadingText: string;
   isBlockOnScale: boolean;
   isMeasuringWithRuler: boolean;
+  rulerAlignedZero: boolean;
+  rulerOutOfBounds: boolean;
   rulerTooltipPos: { x: number; y: number; visible: boolean };
   blockSpecs: WoodBlockSpecs;
   lastMeasuredGrams: number | null;
@@ -351,7 +353,8 @@ function createRulerScaleTexture(maxAnisotropy: number): THREE.CanvasTexture {
     const isCm = mm % 10 === 0;
     const isHalfCm = mm % 5 === 0 && !isCm;
 
-    ctx.lineWidth = isCm ? 7 : isHalfCm ? 5 : 3.2;
+    ctx.strokeStyle = mm === 0 ? '#fde047' : '#ffffff';
+    ctx.lineWidth = mm === 0 ? 10 : isCm ? 7 : isHalfCm ? 5 : 3.2;
     const tickLen = isCm ? 118 : isHalfCm ? 84 : 54;
 
     ctx.beginPath();
@@ -360,6 +363,15 @@ function createRulerScaleTexture(maxAnisotropy: number): THREE.CanvasTexture {
     ctx.stroke();
 
     if (isCm) {
+      if (mm === 0) {
+        ctx.fillStyle = '#dc2626';
+        ctx.beginPath();
+        ctx.arc(x, 154, 28, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+      } else {
+        ctx.fillStyle = '#ffffff';
+      }
       ctx.font = 'bold 68px "Segoe UI", system-ui, sans-serif';
       ctx.fillText(String(mm / 10), x, 125);
     }
@@ -639,11 +651,12 @@ export class PhysicsLabEngine {
   private btnOnOff!: THREE.Mesh;
   private clickableButtons: THREE.Object3D[] = [];
 
-  // Đường gióng đứt nét khi đo bằng thước
+  // Đường gióng đứt nét và mốc điểm 0 cm khi đo bằng thước
   private guideLineLeft!: THREE.Line;
   private guideLineRight!: THREE.Line;
   private guideMarkerLeft!: THREE.Mesh;
   private guideMarkerRight!: THREE.Mesh;
+  private zeroAnchorRing!: THREE.Mesh;
 
   // Canvas màn hình LCD cân điện tử
   private lcdCanvas!: HTMLCanvasElement;
@@ -693,6 +706,8 @@ export class PhysicsLabEngine {
 
   // Đo bằng thước
   private isMeasuringWithRuler = false;
+  private isRulerAlignedZero = false;
+  private isRulerOutOfBounds = false;
   private rulerMidWorld = new THREE.Vector3();
 
   // Vòng lặp animation
@@ -1425,6 +1440,20 @@ export class PhysicsLabEngine {
     gripMesh.castShadow = true;
     this.rulerGroup.add(gripMesh);
 
+    // Vòng đánh dấu điểm gốc 0 cm giúp người dùng dễ canh mép khối gỗ
+    this.zeroAnchorRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.18, 0.34, 24),
+      new THREE.MeshBasicMaterial({
+        color: '#facc15',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.65,
+      })
+    );
+    this.zeroAnchorRing.rotation.x = -Math.PI / 2;
+    this.zeroAnchorRing.position.set(-5.0, thickness + 0.02, -1.25);
+    this.rulerGroup.add(this.zeroAnchorRing);
+
     this.rulerGroup.position.set(-8.5, 0, 7.2);
     this.scene.add(this.rulerGroup);
   }
@@ -1661,12 +1690,20 @@ export class PhysicsLabEngine {
   private updateAlignmentGuides() {
     if (!this.woodBlockGroup || !this.rulerGroup) return;
 
+    const ringMat = this.zeroAnchorRing?.material as THREE.MeshBasicMaterial | undefined;
+
     if (this.isBlockOnScale) {
       this.guideLineLeft.visible = false;
       this.guideLineRight.visible = false;
       this.guideMarkerLeft.visible = false;
       this.guideMarkerRight.visible = false;
       this.isMeasuringWithRuler = false;
+      this.isRulerAlignedZero = false;
+      this.isRulerOutOfBounds = false;
+      if (ringMat) {
+        ringMat.color.set('#facc15');
+        ringMat.opacity = 0.55;
+      }
       return;
     }
 
@@ -1678,17 +1715,25 @@ export class PhysicsLabEngine {
 
     const rulerVertical = this.rulerYawStep % 2 === 1;
     let near = false;
+    let alignedZero = false;
+    let outOfBounds = false;
 
     if (!rulerVertical) {
       const scaleEdgeZ = rz - 1.3;
       const distZ = Math.abs(bz + ext.z / 2 - scaleEdgeZ);
       const distZAlt = Math.abs(bz - ext.z / 2 - (rz + 1.3));
-      const withinX = bx + ext.x / 2 >= rx - 5.6 && bx - ext.x / 2 <= rx + 5.6;
+      const withinX = bx + ext.x / 2 >= rx - 5.8 && bx - ext.x / 2 <= rx + 5.8;
 
       if (withinX && Math.min(distZ, distZAlt) <= 3.6) {
         near = true;
         const leftX = bx - ext.x / 2;
         const rightX = bx + ext.x / 2;
+        const zeroX = rx - 5.0;
+        const tenX = rx + 5.0;
+        const zeroDiff = Math.abs(leftX - zeroX);
+        outOfBounds = leftX < zeroX - 0.18 || rightX > tenX + 0.18;
+        alignedZero = !outOfBounds && zeroDiff <= 0.22;
+
         const blockEdgeZ = distZ <= distZAlt ? bz + ext.z / 2 : bz - ext.z / 2;
         const yLine = 0.28;
 
@@ -1712,29 +1757,36 @@ export class PhysicsLabEngine {
       const scaleEdgeX = rx - 1.3;
       const distX = Math.abs(bx + ext.x / 2 - scaleEdgeX);
       const distXAlt = Math.abs(bx - ext.x / 2 - (rx + 1.3));
-      const withinZ = bz + ext.z / 2 >= rz - 5.6 && bz - ext.z / 2 <= rz + 5.6;
+      const withinZ = bz + ext.z / 2 >= rz - 5.8 && bz - ext.z / 2 <= rz + 5.8;
 
       if (withinZ && Math.min(distX, distXAlt) <= 3.6) {
         near = true;
-        const topZ = bz - ext.z / 2;
+        // Khi xoay thước 90° (+π/2), điểm 0 cm nằm ở rz + 5.0 và 10 cm ở rz - 5.0
         const botZ = bz + ext.z / 2;
+        const topZ = bz - ext.z / 2;
+        const zeroZ = rz + 5.0;
+        const tenZ = rz - 5.0;
+        const zeroDiff = Math.abs(botZ - zeroZ);
+        outOfBounds = botZ > zeroZ + 0.18 || topZ < tenZ - 0.18;
+        alignedZero = !outOfBounds && zeroDiff <= 0.22;
+
         const blockEdgeX = distX <= distXAlt ? bx + ext.x / 2 : bx - ext.x / 2;
         const yLine = 0.28;
 
         this.guideLineLeft.geometry.setFromPoints([
-          new THREE.Vector3(blockEdgeX, yLine, topZ),
-          new THREE.Vector3(scaleEdgeX, yLine, topZ),
+          new THREE.Vector3(blockEdgeX, yLine, botZ),
+          new THREE.Vector3(scaleEdgeX, yLine, botZ),
         ]);
         this.guideLineLeft.computeLineDistances();
 
         this.guideLineRight.geometry.setFromPoints([
-          new THREE.Vector3(blockEdgeX, yLine, botZ),
-          new THREE.Vector3(scaleEdgeX, yLine, botZ),
+          new THREE.Vector3(blockEdgeX, yLine, topZ),
+          new THREE.Vector3(scaleEdgeX, yLine, topZ),
         ]);
         this.guideLineRight.computeLineDistances();
 
-        this.guideMarkerLeft.position.set(scaleEdgeX + 0.08, 0.56, topZ);
-        this.guideMarkerRight.position.set(scaleEdgeX + 0.08, 0.56, botZ);
+        this.guideMarkerLeft.position.set(scaleEdgeX + 0.08, 0.56, botZ);
+        this.guideMarkerRight.position.set(scaleEdgeX + 0.08, 0.56, topZ);
         this.rulerMidWorld.set(scaleEdgeX, 1.4, bz);
       }
     }
@@ -1744,6 +1796,21 @@ export class PhysicsLabEngine {
     this.guideMarkerLeft.visible = near;
     this.guideMarkerRight.visible = near;
     this.isMeasuringWithRuler = near;
+    this.isRulerAlignedZero = alignedZero;
+    this.isRulerOutOfBounds = outOfBounds;
+
+    if (ringMat) {
+      if (!near) {
+        ringMat.color.set('#facc15');
+        ringMat.opacity = 0.55;
+      } else if (alignedZero) {
+        ringMat.color.set('#22c55e');
+        ringMat.opacity = 0.95;
+      } else {
+        ringMat.color.set('#ef4444');
+        ringMat.opacity = 0.95;
+      }
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -2014,6 +2081,7 @@ export class PhysicsLabEngine {
           }
         } else {
           let finalX = bx;
+          let finalZ = bz;
           const inScaleBody =
             bx > SCALE_POS_X - 8.5 &&
             bx < SCALE_POS_X + 8.5 &&
@@ -2021,8 +2089,24 @@ export class PhysicsLabEngine {
             bz < SCALE_POS_Z + 9.5;
           if (inScaleBody) {
             finalX = SCALE_POS_X - 10.5;
+          } else {
+            // Hút nhẹ về đúng vạch 0 cm nếu người dùng chủ động canh sát (±0,22 cm)
+            const ext = this.getCurrentBlockExtents();
+            const rx = this.rulerGroup.position.x;
+            const rz = this.rulerGroup.position.z;
+            if (this.rulerYawStep % 2 === 0) {
+              const nearZ = Math.min(Math.abs(bz + ext.z / 2 - (rz - 1.3)), Math.abs(bz - ext.z / 2 - (rz + 1.3))) <= 3.6;
+              if (nearZ && Math.abs(finalX - ext.x / 2 - (rx - 5.0)) <= 0.22) {
+                finalX = rx - 5.0 + ext.x / 2;
+              }
+            } else {
+              const nearX = Math.min(Math.abs(bx + ext.x / 2 - (rx - 1.3)), Math.abs(bx - ext.x / 2 - (rx + 1.3))) <= 3.6;
+              if (nearX && Math.abs(finalZ + ext.z / 2 - (rz + 5.0)) <= 0.22) {
+                finalZ = rz + 5.0 - ext.z / 2;
+              }
+            }
           }
-          this.woodBlockGroup.position.set(finalX, 0, bz);
+          this.woodBlockGroup.position.set(finalX, 0, finalZ);
           this.isBlockOnScale = false;
           this.panTargetDepression = 0;
           // Kích hoạt hiệu ứng nảy nhẹ khi đặt khối gỗ xuống mặt bàn
@@ -2031,7 +2115,25 @@ export class PhysicsLabEngine {
         }
         this.updateAlignmentGuides();
       } else if (this.dragTarget === 'ruler') {
-        this.rulerGroup.position.set(this.dragTargetX, 0, this.dragTargetZ);
+        let finalRx = this.dragTargetX;
+        let finalRz = this.dragTargetZ;
+        if (!this.isBlockOnScale) {
+          const ext = this.getCurrentBlockExtents();
+          const bx = this.woodBlockGroup.position.x;
+          const bz = this.woodBlockGroup.position.z;
+          if (this.rulerYawStep % 2 === 0) {
+            const nearZ = Math.min(Math.abs(bz + ext.z / 2 - (finalRz - 1.3)), Math.abs(bz - ext.z / 2 - (finalRz + 1.3))) <= 3.6;
+            if (nearZ && Math.abs(bx - ext.x / 2 - (finalRx - 5.0)) <= 0.22) {
+              finalRx = bx - ext.x / 2 + 5.0;
+            }
+          } else {
+            const nearX = Math.min(Math.abs(bx + ext.x / 2 - (finalRx - 1.3)), Math.abs(bx - ext.x / 2 - (finalRx + 1.3))) <= 3.6;
+            if (nearX && Math.abs(bz + ext.z / 2 - (finalRz + 5.0)) <= 0.22) {
+              finalRz = bz + ext.z / 2 - 5.0;
+            }
+          }
+        }
+        this.rulerGroup.position.set(finalRx, 0, finalRz);
         this.rulerBounceOffset = 0.25;
         this.rulerBounceVel = -3.8;
         this.updateAlignmentGuides();
@@ -2319,6 +2421,8 @@ export class PhysicsLabEngine {
       scaleReadingText: readingText,
       isBlockOnScale: this.isBlockOnScale,
       isMeasuringWithRuler: this.isMeasuringWithRuler,
+      rulerAlignedZero: this.isRulerAlignedZero,
+      rulerOutOfBounds: this.isRulerOutOfBounds,
       rulerTooltipPos: tooltipPos,
       blockSpecs: this.blockSpecs,
       lastMeasuredGrams:

@@ -3,6 +3,7 @@ import {
   BookOpen,
   CheckCircle2,
   AlertCircle,
+  AlertTriangle,
   Download,
   Eye,
   FlipVertical2,
@@ -309,16 +310,36 @@ export default function App() {
         <section className="relative flex-1 min-h-[45vh] lg:min-h-0 bg-[#dbe7f0]">
           <div ref={canvasMountRef} className="w-full h-full" />
 
+          {/* Cảnh báo yêu cầu canh từ vạch 0 cm khi đặt khối gỗ lệch khỏi gốc thước */}
+          {labState?.isMeasuringWithRuler && !labState.rulerAlignedZero && (
+            <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-10 max-w-[92%] px-3.5 py-2 rounded-lg bg-red-50/95 border border-red-300 text-red-900 text-xs font-semibold shadow-md flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+              <span>
+                {labState.rulerOutOfBounds
+                  ? 'Cảnh báo: Khối gỗ bị lệch ra ngoài thang đo 0–10 cm. Hãy dời mép đỏ về đúng vạch 0 cm!'
+                  : 'Cảnh báo: Hãy canh mép đỏ của khối gỗ trùng vạch 0 cm trên thước để đo chính xác!'}
+              </span>
+            </div>
+          )}
+
           {/* Tooltip chỉ vạch khi đặt khối gỗ sát thước (không tự báo kết quả) */}
           {labState?.rulerTooltipPos.visible && (
             <div
-              className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-full px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium shadow-md border border-slate-700 whitespace-nowrap"
+              className={`pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-full px-3 py-1.5 rounded-lg text-white text-xs font-semibold shadow-md border whitespace-nowrap ${
+                labState.rulerAlignedZero
+                  ? 'bg-emerald-800 border-emerald-400'
+                  : 'bg-red-700 border-red-300'
+              }`}
               style={{
                 left: `${labState.rulerTooltipPos.x}px`,
                 top: `${labState.rulerTooltipPos.y}px`,
               }}
             >
-              Đọc số tại vạch đỏ → vạch xanh trên thước (1 vạch nhỏ = 1 mm)
+              {labState.rulerAlignedZero
+                ? '✓ Đã canh vạch 0 cm · Đọc số tại vạch xanh (1 vạch = 1 mm)'
+                : labState.rulerOutOfBounds
+                  ? '⚠ Vượt ngoài thang 0–10 cm · Kéo mép đỏ về vạch 0 cm'
+                  : '⚠ Chưa đúng điểm 0 cm · Canh mép đỏ trùng vạch 0 cm'}
             </div>
           )}
 
@@ -593,7 +614,7 @@ export default function App() {
 
             <ol className="mt-4 space-y-3 text-sm text-slate-700 list-decimal pl-5 leading-relaxed">
               <li>
-                <strong className="text-slate-900">Đo 3 cạnh bằng thước:</strong> Kéo thước kẻ xanh lá hoặc khối gỗ đặt sát nhau. Khi hiện 2 đường gióng đứt nét, hãy tự đọc số từ vạch đỏ đến vạch xanh (1 vạch nhỏ = 1 mm). Nhấn <strong>R</strong> để xoay ngang và <strong>F</strong> để lật mặt đo đủ chiều dài <em>a</em>, rộng <em>b</em>, cao <em>c</em>.
+                <strong className="text-slate-900">Đo 3 cạnh bằng thước:</strong> Kéo thước kẻ xanh lá hoặc khối gỗ đặt sát nhau sao cho <strong>vạch gióng đỏ trùng đúng điểm 0 cm</strong> (vòng tròn vàng/đỏ trên thước chuyển xanh lá). Sau đó tự đọc số đo tại vạch xanh (1 vạch nhỏ = 1 mm). Nhấn <strong>R</strong> để xoay ngang và <strong>F</strong> để lật mặt đo đủ chiều dài <em>a</em>, rộng <em>b</em>, cao <em>c</em>.
               </li>
               <li>
                 <strong className="text-slate-900">Tính thể tích:</strong> Nhập <em>a, b, c</em> (cm) vào <em>Bảng số liệu</em> để máy tính thể tích <em>V = a × b × c</em> (cm³).

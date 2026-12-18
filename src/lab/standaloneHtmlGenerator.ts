@@ -45,9 +45,19 @@ export function buildStandaloneLabHtml(): string {
     #canvas-container { width: 100%; height: 100%; }
     .ruler-tooltip {
       position: absolute; pointer-events: none; transform: translate(-50%, -100%);
-      background: rgba(15, 23, 42, 0.92); color: #f8fafc; padding: 6px 10px;
-      border-radius: 8px; font-size: 12px; font-weight: 500; white-space: nowrap;
-      display: none; z-index: 10; border: 1px solid rgba(255,255,255,0.16);
+      background: rgba(6, 95, 70, 0.95); color: #f8fafc; padding: 6px 10px;
+      border-radius: 8px; font-size: 12px; font-weight: 600; white-space: nowrap;
+      display: none; z-index: 10; border: 1px solid rgba(110, 231, 183, 0.6);
+    }
+    .ruler-tooltip.warn {
+      background: rgba(185, 28, 28, 0.95); border-color: rgba(252, 165, 165, 0.75);
+    }
+    .ruler-warning {
+      position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+      pointer-events: none; display: none; z-index: 12; max-width: 92%;
+      background: rgba(254, 242, 242, 0.96); color: #7f1d1d; border: 1px solid #fca5a5;
+      padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 600;
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
     }
     .hint-bar {
       position: absolute; left: 14px; bottom: 14px;
@@ -131,7 +141,8 @@ export function buildStandaloneLabHtml(): string {
     <div class="main-area">
       <div class="viewport-wrap">
         <div id="canvas-container"></div>
-        <div id="ruler-tooltip" class="ruler-tooltip">Đọc số tại 2 vạch gióng trên thước (1 vạch nhỏ = 1 mm)</div>
+        <div id="ruler-warning" class="ruler-warning">⚠ Cảnh báo: Hãy canh mép đỏ của khối gỗ trùng vạch 0 cm trên thước để đo chính xác!</div>
+        <div id="ruler-tooltip" class="ruler-tooltip">✓ Đã canh vạch 0 cm · Đọc số tại vạch xanh (1 vạch = 1 mm)</div>
         <div class="hint-bar">Kéo thả khối gỗ và thước trên bàn · Phím R: xoay khối · Phím F: lật mặt · Chuột phải: di chuyển góc nhìn</div>
       </div>
 
@@ -183,7 +194,7 @@ export function buildStandaloneLabHtml(): string {
     <div class="modal-card">
       <h3 style="margin-top:0;">Hướng dẫn thực hành (Hình 14.2 SGK)</h3>
       <ol style="padding-left:18px; line-height:1.6; font-size:14px;">
-        <li><strong>Bước 1:</strong> Kéo thước kẻ xanh lá hoặc khối gỗ để đặt sát nhau. Dùng phím <strong>R</strong> (xoay ngang) và <strong>F</strong> (lật mặt) để đo đủ chiều dài <em>a</em>, chiều rộng <em>b</em>, chiều cao <em>c</em> (cm).</li>
+        <li><strong>Bước 1:</strong> Kéo thước kẻ xanh lá hoặc khối gỗ đặt sát nhau sao cho <strong>vạch đỏ trùng điểm 0 cm</strong> (vòng tròn mốc trên thước chuyển xanh lá). Dùng phím <strong>R</strong> (xoay ngang) và <strong>F</strong> (lật mặt) để đo đủ chiều dài <em>a</em>, chiều rộng <em>b</em>, chiều cao <em>c</em> (cm).</li>
         <li><strong>Bước 2:</strong> Nhập <em>a, b, c</em> vào Bảng số liệu để tính thể tích <em>V = a × b × c</em> (cm³).</li>
         <li><strong>Bước 3:</strong> Nhấn nút <strong>ON/OFF</strong> bật cân điện tử, kiểm tra đơn vị <strong>g</strong> (nhấn <strong>UNITS</strong> nếu cần) và nhấn <strong>TARE</strong> về 0,0. Kéo thả khối gỗ lên đĩa cân đỏ.</li>
         <li><strong>Bước 4:</strong> Chờ số trên màn hình LCD xanh ổn định rồi đọc khối lượng <em>m</em> (g). Có thể dùng tính năng <strong>Đo 3 lần lấy TB</strong> để quan sát sai số ngẫu nhiên ±0,1 g.</li>
@@ -210,7 +221,7 @@ export function buildStandaloneLabHtml(): string {
 
     let scene, camera, renderer, controls, composer, ssaoPass, bloomPass, keyLight;
     let usePostProcessing = true, perfTier = 0, perfSampleFrames = 0, perfAccumMs = 0, maxAniso = 1;
-    let woodBlockGroup, woodMeshGroup, rulerGroup, scaleGroup, scalePanGroup, panHighlightRing, lcdMaterial;
+    let woodBlockGroup, woodMeshGroup, rulerGroup, zeroAnchorRing, scaleGroup, scalePanGroup, panHighlightRing, lcdMaterial;
     let btnTare, btnUnits, btnOnOff;
     const clickableButtons = [];
     let guideLineLeft, guideLineRight, guideMarkerLeft, guideMarkerRight;
@@ -231,12 +242,13 @@ export function buildStandaloneLabHtml(): string {
     let cameraAnimating = false;
     const cameraTargetPos = new THREE.Vector3(-3, 24, 30);
     const cameraTargetLook = new THREE.Vector3(1.5, 1.5, 0);
-    let isMeasuringWithRuler = false;
+    let isMeasuringWithRuler = false, isRulerAlignedZero = false, isRulerOutOfBounds = false;
     const rulerMidWorld = new THREE.Vector3();
     const trials = [];
 
     const container = document.getElementById('canvas-container');
     const rulerTooltip = document.getElementById('ruler-tooltip');
+    const rulerWarning = document.getElementById('ruler-warning');
 
     function initScene() {
       scene = new THREE.Scene();
@@ -505,9 +517,15 @@ export function buildStandaloneLabHtml(): string {
       for (let mm = 0; mm <= 100; mm++) {
         const x = (0.8 + mm * 0.1) * pxPerCm;
         const isCm = mm % 10 === 0, isHalf = mm % 5 === 0 && !isCm;
-        ctx.lineWidth = isCm ? 7 : isHalf ? 5 : 3.2;
+        ctx.strokeStyle = mm === 0 ? '#fde047' : '#fff';
+        ctx.lineWidth = mm === 0 ? 10 : isCm ? 7 : isHalf ? 5 : 3.2;
         ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, isCm ? 118 : isHalf ? 84 : 54); ctx.stroke();
-        if (isCm) { ctx.font = 'bold 68px sans-serif'; ctx.fillText(String(mm / 10), x, 125); }
+        if (isCm) {
+          if (mm === 0) {
+            ctx.fillStyle = '#dc2626'; ctx.beginPath(); ctx.arc(x, 154, 28, 0, Math.PI * 2); ctx.fill();
+          }
+          ctx.fillStyle = '#fff'; ctx.font = 'bold 68px sans-serif'; ctx.fillText(String(mm / 10), x, 125);
+        }
       }
       const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = maxAniso;
       const face = new THREE.Mesh(
@@ -516,6 +534,15 @@ export function buildStandaloneLabHtml(): string {
       );
       face.rotation.x = -Math.PI / 2; face.position.y = thickness + 0.008;
       rulerGroup.add(face);
+
+      zeroAnchorRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.18, 0.34, 24),
+        new THREE.MeshBasicMaterial({ color: '#facc15', side: THREE.DoubleSide, transparent: true, opacity: 0.65 })
+      );
+      zeroAnchorRing.rotation.x = -Math.PI / 2;
+      zeroAnchorRing.position.set(-5.0, thickness + 0.02, -1.25);
+      rulerGroup.add(zeroAnchorRing);
+
       rulerGroup.position.set(-8.5, 0, 7.2);
       scene.add(rulerGroup);
     }
@@ -622,46 +649,77 @@ export function buildStandaloneLabHtml(): string {
     }
 
     function updateAlignmentGuides() {
+      const ringMat = zeroAnchorRing ? zeroAnchorRing.material : null;
       if (!woodBlockGroup || !rulerGroup || isBlockOnScale) {
         guideLineLeft.visible = guideLineRight.visible = guideMarkerLeft.visible = guideMarkerRight.visible = false;
-        isMeasuringWithRuler = false; rulerTooltip.style.display = 'none'; return;
+        isMeasuringWithRuler = false; isRulerAlignedZero = false; isRulerOutOfBounds = false;
+        rulerTooltip.style.display = 'none'; rulerWarning.style.display = 'none';
+        if (ringMat) { ringMat.color.set('#facc15'); ringMat.opacity = 0.55; }
+        return;
       }
       const ext = getCurrentBlockExtents();
       const bx = woodBlockGroup.position.x, bz = woodBlockGroup.position.z;
       const rx = rulerGroup.position.x, rz = rulerGroup.position.z;
-      let near = false;
+      let near = false, alignedZero = false, outOfBounds = false;
       if (rulerYawStep % 2 === 0) {
         const edgeZ = rz - 1.3;
         const d1 = Math.abs(bz + ext.z / 2 - edgeZ), d2 = Math.abs(bz - ext.z / 2 - (rz + 1.3));
-        if (bx + ext.x / 2 >= rx - 5.6 && bx - ext.x / 2 <= rx + 5.6 && Math.min(d1, d2) <= 3.6) {
+        if (bx + ext.x / 2 >= rx - 5.8 && bx - ext.x / 2 <= rx + 5.8 && Math.min(d1, d2) <= 3.6) {
           near = true;
+          const leftX = bx - ext.x / 2, rightX = bx + ext.x / 2;
+          const zeroX = rx - 5.0, tenX = rx + 5.0;
+          outOfBounds = leftX < zeroX - 0.18 || rightX > tenX + 0.18;
+          alignedZero = !outOfBounds && Math.abs(leftX - zeroX) <= 0.22;
           const bEdgeZ = d1 <= d2 ? bz + ext.z / 2 : bz - ext.z / 2;
-          guideLineLeft.geometry.setFromPoints([new THREE.Vector3(bx - ext.x / 2, 0.28, bEdgeZ), new THREE.Vector3(bx - ext.x / 2, 0.28, edgeZ)]);
+          guideLineLeft.geometry.setFromPoints([new THREE.Vector3(leftX, 0.28, bEdgeZ), new THREE.Vector3(leftX, 0.28, edgeZ)]);
           guideLineLeft.computeLineDistances();
-          guideLineRight.geometry.setFromPoints([new THREE.Vector3(bx + ext.x / 2, 0.28, bEdgeZ), new THREE.Vector3(bx + ext.x / 2, 0.28, edgeZ)]);
+          guideLineRight.geometry.setFromPoints([new THREE.Vector3(rightX, 0.28, bEdgeZ), new THREE.Vector3(rightX, 0.28, edgeZ)]);
           guideLineRight.computeLineDistances();
-          guideMarkerLeft.position.set(bx - ext.x / 2, 0.56, edgeZ + 0.08);
-          guideMarkerRight.position.set(bx + ext.x / 2, 0.56, edgeZ + 0.08);
+          guideMarkerLeft.position.set(leftX, 0.56, edgeZ + 0.08);
+          guideMarkerRight.position.set(rightX, 0.56, edgeZ + 0.08);
           rulerMidWorld.set(bx, 1.4, edgeZ);
         }
       } else {
         const edgeX = rx - 1.3;
         const d1 = Math.abs(bx + ext.x / 2 - edgeX), d2 = Math.abs(bx - ext.x / 2 - (rx + 1.3));
-        if (bz + ext.z / 2 >= rz - 5.6 && bz - ext.z / 2 <= rz + 5.6 && Math.min(d1, d2) <= 3.6) {
+        if (bz + ext.z / 2 >= rz - 5.8 && bz - ext.z / 2 <= rz + 5.8 && Math.min(d1, d2) <= 3.6) {
           near = true;
+          const botZ = bz + ext.z / 2, topZ = bz - ext.z / 2;
+          const zeroZ = rz + 5.0, tenZ = rz - 5.0;
+          outOfBounds = botZ > zeroZ + 0.18 || topZ < tenZ - 0.18;
+          alignedZero = !outOfBounds && Math.abs(botZ - zeroZ) <= 0.22;
           const bEdgeX = d1 <= d2 ? bx + ext.x / 2 : bx - ext.x / 2;
-          guideLineLeft.geometry.setFromPoints([new THREE.Vector3(bEdgeX, 0.28, bz - ext.z / 2), new THREE.Vector3(edgeX, 0.28, bz - ext.z / 2)]);
+          guideLineLeft.geometry.setFromPoints([new THREE.Vector3(bEdgeX, 0.28, botZ), new THREE.Vector3(edgeX, 0.28, botZ)]);
           guideLineLeft.computeLineDistances();
-          guideLineRight.geometry.setFromPoints([new THREE.Vector3(bEdgeX, 0.28, bz + ext.z / 2), new THREE.Vector3(edgeX, 0.28, bz + ext.z / 2)]);
+          guideLineRight.geometry.setFromPoints([new THREE.Vector3(bEdgeX, 0.28, topZ), new THREE.Vector3(edgeX, 0.28, topZ)]);
           guideLineRight.computeLineDistances();
-          guideMarkerLeft.position.set(edgeX + 0.08, 0.56, bz - ext.z / 2);
-          guideMarkerRight.position.set(edgeX + 0.08, 0.56, bz + ext.z / 2);
+          guideMarkerLeft.position.set(edgeX + 0.08, 0.56, botZ);
+          guideMarkerRight.position.set(edgeX + 0.08, 0.56, topZ);
           rulerMidWorld.set(edgeX, 1.4, bz);
         }
       }
       guideLineLeft.visible = guideLineRight.visible = guideMarkerLeft.visible = guideMarkerRight.visible = near;
-      isMeasuringWithRuler = near;
-      if (!near) rulerTooltip.style.display = 'none';
+      isMeasuringWithRuler = near; isRulerAlignedZero = alignedZero; isRulerOutOfBounds = outOfBounds;
+      if (ringMat) {
+        if (!near) { ringMat.color.set('#facc15'); ringMat.opacity = 0.55; }
+        else if (alignedZero) { ringMat.color.set('#22c55e'); ringMat.opacity = 0.95; }
+        else { ringMat.color.set('#ef4444'); ringMat.opacity = 0.95; }
+      }
+      if (!near) {
+        rulerTooltip.style.display = 'none';
+        rulerWarning.style.display = 'none';
+      } else {
+        rulerWarning.style.display = alignedZero ? 'none' : 'block';
+        rulerWarning.textContent = outOfBounds
+          ? '⚠ Cảnh báo: Khối gỗ bị lệch ra ngoài thang đo 0–10 cm. Hãy dời mép đỏ về đúng vạch 0 cm!'
+          : '⚠ Cảnh báo: Hãy canh mép đỏ của khối gỗ trùng vạch 0 cm trên thước để đo chính xác!';
+        rulerTooltip.className = alignedZero ? 'ruler-tooltip' : 'ruler-tooltip warn';
+        rulerTooltip.textContent = alignedZero
+          ? '✓ Đã canh vạch 0 cm · Đọc số tại vạch xanh (1 vạch = 1 mm)'
+          : outOfBounds
+            ? '⚠ Vượt ngoài thang 0–10 cm · Kéo mép đỏ về vạch 0 cm'
+            : '⚠ Chưa đúng điểm 0 cm · Canh mép đỏ trùng vạch 0 cm';
+      }
     }
 
     const SEG_MAP = {
@@ -776,12 +834,33 @@ export function buildStandaloneLabHtml(): string {
             woodBounceOffset = 0.55; woodBounceVel = -5.8;
             if (scaleOn) triggerWeighing();
           } else {
-            woodBlockGroup.position.set(dragTargetX, 0, dragTargetZ); isBlockOnScale = false; panTargetDepression = 0;
+            let fx = dragTargetX, fz = dragTargetZ;
+            const ext = getCurrentBlockExtents();
+            const rx = rulerGroup.position.x, rz = rulerGroup.position.z;
+            if (rulerYawStep % 2 === 0) {
+              const nearZ = Math.min(Math.abs(fz + ext.z / 2 - (rz - 1.3)), Math.abs(fz - ext.z / 2 - (rz + 1.3))) <= 3.6;
+              if (nearZ && Math.abs(fx - ext.x / 2 - (rx - 5.0)) <= 0.22) fx = rx - 5.0 + ext.x / 2;
+            } else {
+              const nearX = Math.min(Math.abs(fx + ext.x / 2 - (rx - 1.3)), Math.abs(fx - ext.x / 2 - (rx + 1.3))) <= 3.6;
+              if (nearX && Math.abs(fz + ext.z / 2 - (rz + 5.0)) <= 0.22) fz = rz + 5.0 - ext.z / 2;
+            }
+            woodBlockGroup.position.set(fx, 0, fz); isBlockOnScale = false; panTargetDepression = 0;
             woodBounceOffset = 0.45; woodBounceVel = -5.2;
           }
           updateAlignmentGuides();
         } else {
-          rulerGroup.position.set(dragTargetX, 0, dragTargetZ);
+          let frx = dragTargetX, frz = dragTargetZ;
+          if (!isBlockOnScale) {
+            const ext = getCurrentBlockExtents(), bx = woodBlockGroup.position.x, bz = woodBlockGroup.position.z;
+            if (rulerYawStep % 2 === 0) {
+              const nearZ = Math.min(Math.abs(bz + ext.z / 2 - (frz - 1.3)), Math.abs(bz - ext.z / 2 - (frz + 1.3))) <= 3.6;
+              if (nearZ && Math.abs(bx - ext.x / 2 - (frx - 5.0)) <= 0.22) frx = bx - ext.x / 2 + 5.0;
+            } else {
+              const nearX = Math.min(Math.abs(bx + ext.x / 2 - (frx - 1.3)), Math.abs(bx - ext.x / 2 - (frx + 1.3))) <= 3.6;
+              if (nearX && Math.abs(bz + ext.z / 2 - (frz + 5.0)) <= 0.22) frz = bz + ext.z / 2 - 5.0;
+            }
+          }
+          rulerGroup.position.set(frx, 0, frz);
           rulerBounceOffset = 0.25; rulerBounceVel = -3.8;
           updateAlignmentGuides();
         }
