@@ -1,0 +1,6 @@
+{
+  "name": "Phòng thí nghiệm Vật lí 3D — Xác định khối lượng riêng",
+  "description": "Mô phỏng phòng thí nghiệm Vật lí 3D tương tác giúp học sinh thực hành đo kích thước, khối lượng và xác định khối lượng riêng khối gỗ D = m/V.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
