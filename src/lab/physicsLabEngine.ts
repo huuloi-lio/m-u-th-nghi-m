@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { SSAOPass } from 'three/examples/jsm/postprocessing/SSAOPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 // ============================================================================
 // KIỂU DỮ LIỆU & TRẠNG THÁI MÔ PHỎNG PHÒNG THÍ NGHIỆM
@@ -41,98 +48,281 @@ const FLOOR_Y = -28;
 // Vị trí đặt cân điện tử trên mặt bàn
 const SCALE_POS_X = 11.5;
 const SCALE_POS_Z = -1.5;
-const PAN_OFFSET_Z = -1.2; // Tâm đĩa cân hơi lệch về phía sau thân cân
-const PAN_RADIUS = 5.2;
+const PAN_OFFSET_Z = -1.6;
+const PAN_RADIUS = 5.1;
 const PAN_BASE_TOP_Y = 4.35;
 
 // ============================================================================
-// CÁC HÀM TẠO TEXTURE BẰNG CANVAS (KHÔNG CẦN TÀI NGUYÊN NGOÀI)
+// CÁC HÀM TẠO TEXTURE & MAP BỀ MẶT BẰNG CANVAS (KHÔNG CẦN TÀI NGUYÊN NGOÀI)
 // ============================================================================
 
-/**
- * Tạo texture vân gỗ mặt bên cho khối gỗ (nâu vàng giống hình minh họa SGK)
- */
-function createWoodSideTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d')!;
-
-  // Nền gỗ nâu vàng ấm
-  ctx.fillStyle = '#cf944f';
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Vẽ các dải vân gỗ lượn sóng nhẹ
-  for (let y = 0; y < 512; y += 2) {
-    const wave = Math.sin(y * 0.045) * 14 + Math.cos(y * 0.13) * 5;
-    const tone = Math.sin(y * 0.09 + wave * 0.12);
-    const alpha = 0.05 + Math.max(0, tone) * 0.12;
-    ctx.strokeStyle = `rgba(110, 62, 18, ${alpha.toFixed(3)})`;
-    ctx.lineWidth = 1.5 + (y % 5 === 0 ? 1 : 0);
-    ctx.beginPath();
-    for (let x = 0; x <= 512; x += 16) {
-      const dy = Math.sin(x * 0.015 + y * 0.03) * 4;
-      if (x === 0) ctx.moveTo(x, y + dy);
-      else ctx.lineTo(x, y + dy);
-    }
-    ctx.stroke();
-  }
-
-  // Thêm mắt gỗ nhỏ tự nhiên
-  const drawKnot = (kx: number, ky: number, rx: number, ry: number) => {
-    for (let r = 5; r >= 1; r--) {
-      ctx.beginPath();
-      ctx.ellipse(kx, ky, rx * (r / 5), ry * (r / 5), 0.1, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(98, 52, 15, ${(0.18 - r * 0.025).toFixed(3)})`;
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-    }
-  };
-  drawKnot(150, 180, 26, 10);
-  drawKnot(380, 360, 20, 8);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
-  return tex;
+interface WoodTextureSet {
+  colorMap: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
 }
 
 /**
- * Tạo texture vân cắt đầu thớ gỗ (vòng tròn đồng tâm)
+ * Tạo bộ texture vân gỗ mặt bên: ColorMap (sRGB) + BumpMap + RoughnessMap (Linear)
  */
-function createWoodEndTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d')!;
+function createWoodSideMaps(maxAnisotropy: number): WoodTextureSet {
+  const size = 512;
+  const colorCanvas = document.createElement('canvas');
+  const bumpCanvas = document.createElement('canvas');
+  const roughCanvas = document.createElement('canvas');
+  colorCanvas.width = bumpCanvas.width = roughCanvas.width = size;
+  colorCanvas.height = bumpCanvas.height = roughCanvas.height = size;
 
-  ctx.fillStyle = '#c48642';
-  ctx.fillRect(0, 0, 512, 512);
+  const cCtx = colorCanvas.getContext('2d')!;
+  const bCtx = bumpCanvas.getContext('2d')!;
+  const rCtx = roughCanvas.getContext('2d')!;
+
+  // Nền gỗ vàng nâu ấm tự nhiên
+  cCtx.fillStyle = '#cf924a';
+  cCtx.fillRect(0, 0, size, size);
+
+  bCtx.fillStyle = '#888888';
+  bCtx.fillRect(0, 0, size, size);
+
+  // Roughness gỗ trung bình-cao (khoảng 0.65 - 0.85)
+  rCtx.fillStyle = '#bcbcbc';
+  rCtx.fillRect(0, 0, size, size);
+
+  // Vẽ các dải vân gỗ rõ nét đồng bộ trên cả 3 map
+  for (let y = 0; y < size; y += 2) {
+    const wave = Math.sin(y * 0.048) * 16 + Math.cos(y * 0.14) * 5;
+    const tone = Math.sin(y * 0.095 + wave * 0.12);
+    const strength = 0.08 + Math.max(0, tone) * 0.2;
+
+    cCtx.strokeStyle = `rgba(98, 52, 14, ${strength.toFixed(3)})`;
+    cCtx.lineWidth = 1.6 + (y % 6 === 0 ? 1.1 : 0);
+
+    const bumpShade = Math.round(115 - Math.max(0, tone) * 45);
+    bCtx.strokeStyle = `rgb(${bumpShade},${bumpShade},${bumpShade})`;
+    bCtx.lineWidth = cCtx.lineWidth;
+
+    const roughShade = Math.round(175 + Math.max(0, tone) * 45);
+    rCtx.strokeStyle = `rgb(${roughShade},${roughShade},${roughShade})`;
+    rCtx.lineWidth = cCtx.lineWidth;
+
+    for (const ctx of [cCtx, bCtx, rCtx]) {
+      ctx.beginPath();
+      for (let x = 0; x <= size; x += 16) {
+        const dy = Math.sin(x * 0.016 + y * 0.032) * 4.5;
+        if (x === 0) ctx.moveTo(x, y + dy);
+        else ctx.lineTo(x, y + dy);
+      }
+      ctx.stroke();
+    }
+  }
+
+  // Thớ gỗ mịn ngang tạo cảm giác xốp tự nhiên
+  for (let i = 0; i < 420; i++) {
+    const px = Math.random() * size;
+    const py = Math.random() * size;
+    const len = 8 + Math.random() * 24;
+    cCtx.fillStyle = 'rgba(88, 46, 12, 0.11)';
+    cCtx.fillRect(px, py, len, 1.2);
+    bCtx.fillStyle = 'rgba(60, 60, 60, 0.32)';
+    bCtx.fillRect(px, py, len, 1.2);
+  }
+
+  // Mắt gỗ tự nhiên
+  const drawKnot = (kx: number, ky: number, rx: number, ry: number) => {
+    for (let r = 6; r >= 1; r--) {
+      const a = 0.24 - r * 0.03;
+      cCtx.beginPath();
+      cCtx.ellipse(kx, ky, rx * (r / 6), ry * (r / 6), 0.12, 0, Math.PI * 2);
+      cCtx.strokeStyle = `rgba(88, 44, 12, ${a.toFixed(3)})`;
+      cCtx.lineWidth = 1.8;
+      cCtx.stroke();
+
+      bCtx.beginPath();
+      bCtx.ellipse(kx, ky, rx * (r / 6), ry * (r / 6), 0.12, 0, Math.PI * 2);
+      bCtx.strokeStyle = 'rgba(70, 70, 70, 0.35)';
+      bCtx.lineWidth = 1.8;
+      bCtx.stroke();
+    }
+  };
+  drawKnot(145, 175, 28, 11);
+  drawKnot(385, 365, 22, 9);
+
+  const colorMap = new THREE.CanvasTexture(colorCanvas);
+  colorMap.colorSpace = THREE.SRGBColorSpace;
+  colorMap.anisotropy = maxAnisotropy;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.anisotropy = maxAnisotropy;
+
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.anisotropy = maxAnisotropy;
+
+  return { colorMap, bumpMap, roughnessMap };
+}
+
+/**
+ * Tạo bộ texture đầu thớ gỗ (vòng sinh trưởng đồng tâm + bump/roughness)
+ */
+function createWoodEndMaps(maxAnisotropy: number): WoodTextureSet {
+  const size = 512;
+  const colorCanvas = document.createElement('canvas');
+  const bumpCanvas = document.createElement('canvas');
+  const roughCanvas = document.createElement('canvas');
+  colorCanvas.width = bumpCanvas.width = roughCanvas.width = size;
+  colorCanvas.height = bumpCanvas.height = roughCanvas.height = size;
+
+  const cCtx = colorCanvas.getContext('2d')!;
+  const bCtx = bumpCanvas.getContext('2d')!;
+  const rCtx = roughCanvas.getContext('2d')!;
+
+  cCtx.fillStyle = '#c1823c';
+  cCtx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = '#cccccc';
+  rCtx.fillRect(0, 0, size, size);
 
   const cx = 256;
   const cy = 280;
-  for (let r = 14; r < 380; r += 13) {
-    ctx.beginPath();
-    for (let a = 0; a <= Math.PI * 2 + 0.1; a += 0.15) {
-      const wobble = Math.sin(a * 4 + r * 0.04) * 3.5;
-      const px = cx + Math.cos(a) * (r + wobble);
-      const py = cy + Math.sin(a) * (r * 0.85 + wobble);
-      if (a === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
+  for (let r = 12; r < 390; r += 12) {
+    for (const [ctx, stroke, lw] of [
+      [cCtx, 'rgba(92, 48, 12, 0.28)', 2.2],
+      [bCtx, 'rgba(72, 72, 72, 0.45)', 2.0],
+      [rCtx, 'rgba(218, 218, 218, 0.5)', 2.0],
+    ] as const) {
+      ctx.beginPath();
+      for (let a = 0; a <= Math.PI * 2 + 0.12; a += 0.14) {
+        const wobble = Math.sin(a * 4 + r * 0.04) * 3.5;
+        const px = cx + Math.cos(a) * (r + wobble);
+        const py = cy + Math.sin(a) * (r * 0.85 + wobble);
+        if (a === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = lw;
+      ctx.stroke();
     }
-    ctx.strokeStyle = 'rgba(102, 55, 16, 0.22)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
   }
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
-  return tex;
+  const colorMap = new THREE.CanvasTexture(colorCanvas);
+  colorMap.colorSpace = THREE.SRGBColorSpace;
+  colorMap.anisotropy = maxAnisotropy;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.anisotropy = maxAnisotropy;
+
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.anisotropy = maxAnisotropy;
+
+  return { colorMap, bumpMap, roughnessMap };
 }
 
 /**
- * Tạo texture mặt thước kẻ 0 - 10 cm (vạch mm, nửa cm và số rõ nét)
+ * Tạo texture mặt bàn thí nghiệm vân nhẹ + roughness map độ nhám cao phản chiếu mờ
+ */
+function createTableTopMaps(maxAnisotropy: number) {
+  const size = 512;
+  const cCanvas = document.createElement('canvas');
+  const rCanvas = document.createElement('canvas');
+  cCanvas.width = rCanvas.width = size;
+  cCanvas.height = rCanvas.height = size;
+  const cCtx = cCanvas.getContext('2d')!;
+  const rCtx = rCanvas.getContext('2d')!;
+
+  cCtx.fillStyle = '#e7e1d6';
+  cCtx.fillRect(0, 0, size, size);
+
+  // Độ nhám cao (~0.76 - 0.88) cho phản chiếu mờ tự nhiên
+  rCtx.fillStyle = '#d4d4d4';
+  rCtx.fillRect(0, 0, size, size);
+
+  for (let y = 0; y < size; y += 3) {
+    const shade = Math.sin(y * 0.06) * 0.5 + 0.5;
+    cCtx.strokeStyle = `rgba(170, 158, 138, ${(0.04 + shade * 0.05).toFixed(3)})`;
+    cCtx.lineWidth = 1.4;
+    cCtx.beginPath();
+    cCtx.moveTo(0, y);
+    cCtx.lineTo(size, y + Math.sin(y * 0.04) * 3);
+    cCtx.stroke();
+
+    const rVal = Math.round(202 + shade * 24);
+    rCtx.strokeStyle = `rgb(${rVal},${rVal},${rVal})`;
+    rCtx.lineWidth = 1.8;
+    rCtx.beginPath();
+    rCtx.moveTo(0, y);
+    rCtx.lineTo(size, y);
+    rCtx.stroke();
+  }
+
+  const colorMap = new THREE.CanvasTexture(cCanvas);
+  colorMap.colorSpace = THREE.SRGBColorSpace;
+  colorMap.wrapS = colorMap.wrapT = THREE.RepeatWrapping;
+  colorMap.repeat.set(3, 2);
+  colorMap.anisotropy = maxAnisotropy;
+
+  const roughnessMap = new THREE.CanvasTexture(rCanvas);
+  roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.repeat.set(3, 2);
+  roughnessMap.anisotropy = maxAnisotropy;
+
+  return { colorMap, roughnessMap };
+}
+
+/**
+ * Tạo texture sàn gạch thí nghiệm có mạch gạch nhám và bề mặt gạch phản chiếu nhẹ
+ */
+function createFloorTileMaps(maxAnisotropy: number) {
+  const size = 512;
+  const cCanvas = document.createElement('canvas');
+  const rCanvas = document.createElement('canvas');
+  cCanvas.width = rCanvas.width = size;
+  cCanvas.height = rCanvas.height = size;
+
+  const cCtx = cCanvas.getContext('2d')!;
+  const rCtx = rCanvas.getContext('2d')!;
+
+  // Gạch men sáng trung tính
+  cCtx.fillStyle = '#dde5ee';
+  cCtx.fillRect(0, 0, size, size);
+
+  // Ô gạch lệch sắc nhẹ cho chân thực
+  cCtx.fillStyle = '#d7e0ea';
+  cCtx.fillRect(0, 0, 256, 256);
+  cCtx.fillRect(256, 256, 256, 256);
+
+  // Mặt gạch bóng nhẹ (roughness ~0.28 -> value ~72)
+  rCtx.fillStyle = '#484848';
+  rCtx.fillRect(0, 0, size, size);
+
+  // Đường ron gạch nhám (roughness ~0.9 -> value ~230)
+  cCtx.strokeStyle = '#b6c2cf';
+  cCtx.lineWidth = 6;
+  rCtx.strokeStyle = '#e6e6e6';
+  rCtx.lineWidth = 8;
+
+  for (const ctx of [cCtx, rCtx]) {
+    ctx.strokeRect(0, 0, 256, 256);
+    ctx.strokeRect(256, 0, 256, 256);
+    ctx.strokeRect(0, 256, 256, 256);
+    ctx.strokeRect(256, 256, 256, 256);
+  }
+
+  const colorMap = new THREE.CanvasTexture(cCanvas);
+  colorMap.colorSpace = THREE.SRGBColorSpace;
+  colorMap.wrapS = colorMap.wrapT = THREE.RepeatWrapping;
+  colorMap.repeat.set(11, 11);
+  colorMap.anisotropy = maxAnisotropy;
+
+  const roughnessMap = new THREE.CanvasTexture(rCanvas);
+  roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.repeat.set(11, 11);
+  roughnessMap.anisotropy = maxAnisotropy;
+
+  return { colorMap, roughnessMap };
+}
+
+/**
+ * Tạo texture mặt thước kẻ 0 - 10 cm sắc nét (vạch mm, nửa cm và số rõ ràng)
  */
 function createRulerScaleTexture(maxAnisotropy: number): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -140,15 +330,13 @@ function createRulerScaleTexture(maxAnisotropy: number): THREE.CanvasTexture {
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  // Nền nhựa xanh lá tươi sáng
-  ctx.fillStyle = '#1ca650';
+  ctx.fillStyle = '#189e4b';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Dải vạch trắng mờ nhẹ dọc mép chia để dễ đọc số như thước thật
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
-  ctx.fillRect(0, 0, canvas.width, 190);
+  // Dải nhấn dọc mép vạch chia giúp số và vạch mm nổi bật
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+  ctx.fillRect(0, 0, canvas.width, 196);
 
-  // Chiều dài tổng thước là 11.6 cm (gồm lề trái 0.8 cm + 10 cm + lề phải 0.8 cm)
   const totalCm = 11.6;
   const startMarginCm = 0.8;
   const pxPerCm = canvas.width / totalCm;
@@ -158,14 +346,13 @@ function createRulerScaleTexture(maxAnisotropy: number): THREE.CanvasTexture {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
 
-  // Vẽ 101 vạch chia (0 mm đến 100 mm) dọc theo mép trên (tương ứng cạnh -Z)
   for (let mm = 0; mm <= 100; mm++) {
     const x = (startMarginCm + mm * 0.1) * pxPerCm;
     const isCm = mm % 10 === 0;
     const isHalfCm = mm % 5 === 0 && !isCm;
 
-    ctx.lineWidth = isCm ? 6 : isHalfCm ? 4.5 : 2.8;
-    const tickLen = isCm ? 115 : isHalfCm ? 82 : 52;
+    ctx.lineWidth = isCm ? 7 : isHalfCm ? 5 : 3.2;
+    const tickLen = isCm ? 118 : isHalfCm ? 84 : 54;
 
     ctx.beginPath();
     ctx.moveTo(x, 0);
@@ -173,21 +360,19 @@ function createRulerScaleTexture(maxAnisotropy: number): THREE.CanvasTexture {
     ctx.stroke();
 
     if (isCm) {
-      const cmVal = mm / 10;
-      ctx.font = 'bold 64px "Segoe UI", system-ui, sans-serif';
-      ctx.fillText(String(cmVal), x, 126);
+      ctx.font = 'bold 68px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(String(mm / 10), x, 125);
     }
   }
 
-  // Nhãn đơn vị "cm" và tên thước
-  ctx.font = 'bold 50px "Segoe UI", system-ui, sans-serif';
+  ctx.font = 'bold 52px "Segoe UI", system-ui, sans-serif';
   ctx.textAlign = 'right';
-  ctx.fillText('cm', canvas.width - 36, 134);
+  ctx.fillText('cm', canvas.width - 34, 134);
 
   ctx.font = '600 34px "Segoe UI", system-ui, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
-  ctx.fillText('THƯỚC ĐO ĐỘ DÀI (ĐCNN: 1 mm)', canvas.width / 2, 360);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
+  ctx.fillText('THƯỚC ĐO ĐỘ DÀI (ĐCNN: 1 mm)', canvas.width / 2, 362);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -195,9 +380,6 @@ function createRulerScaleTexture(maxAnisotropy: number): THREE.CanvasTexture {
   return tex;
 }
 
-/**
- * Tạo texture bảng nhãn chữ cho 3 nút trên cân điện tử
- */
 function createScaleLabelsTexture(maxAnisotropy: number): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
@@ -228,20 +410,15 @@ function createScaleLabelsTexture(maxAnisotropy: number): THREE.CanvasTexture {
   return tex;
 }
 
-/**
- * Tạo texture trang sổ ghi chép thực hành Vật lí đặt trên bàn
- */
 function createNotebookPageTexture(maxAnisotropy: number): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 680;
   const ctx = canvas.getContext('2d')!;
 
-  // Giấy trắng ngà
   ctx.fillStyle = '#fcfaf2';
   ctx.fillRect(0, 0, 512, 680);
 
-  // Dòng kẻ ngang
   ctx.strokeStyle = '#cbd5e1';
   ctx.lineWidth = 2;
   for (let y = 110; y < 650; y += 34) {
@@ -251,7 +428,6 @@ function createNotebookPageTexture(maxAnisotropy: number): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // Lề đỏ dọc
   ctx.strokeStyle = '#f87171';
   ctx.lineWidth = 3;
   ctx.beginPath();
@@ -259,7 +435,6 @@ function createNotebookPageTexture(maxAnisotropy: number): THREE.CanvasTexture {
   ctx.lineTo(76, 660);
   ctx.stroke();
 
-  // Tiêu đề viết tay gọn gàng
   ctx.fillStyle = '#1e3a8a';
   ctx.font = 'bold 28px "Segoe UI", system-ui, sans-serif';
   ctx.fillText('PHIẾU THỰC HÀNH', 95, 58);
@@ -277,7 +452,6 @@ function createNotebookPageTexture(maxAnisotropy: number): THREE.CanvasTexture {
   ctx.fillText('Đo lần 3:    m₃ = ..... g', 95, 338);
   ctx.fillText('Trung bình:  m = ..... g', 95, 372);
 
-  // Vẽ khung bảng nhỏ
   ctx.strokeStyle = '#475569';
   ctx.lineWidth = 2.5;
   ctx.strokeRect(95, 420, 355, 165);
@@ -301,67 +475,55 @@ function createNotebookPageTexture(maxAnisotropy: number): THREE.CanvasTexture {
   return tex;
 }
 
-/**
- * Tạo texture bảng treo tường phòng thí nghiệm
- */
-function createWallPosterTexture(maxAnisotropy: number): THREE.CanvasTexture {
+function createWallBoardTexture(maxAnisotropy: number): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 1024;
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  // Bảng xanh lá lớp học truyền thống
-  ctx.fillStyle = '#1e4d3b';
+  // Bảng đen/xanh lớp học có vết phấn mờ nhẹ
+  const grad = ctx.createLinearGradient(0, 0, 1024, 512);
+  grad.addColorStop(0, '#1c4435');
+  grad.addColorStop(0.5, '#1f4d3b');
+  grad.addColorStop(1, '#183c2e');
+  ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 1024, 512);
 
-  // Viền khung gỗ
-  ctx.strokeStyle = '#b45309';
-  ctx.lineWidth = 24;
-  ctx.strokeRect(12, 12, 1000, 488);
+  // Vết xóa phấn nhẹ cho tự nhiên
+  for (let i = 0; i < 14; i++) {
+    ctx.fillStyle = 'rgba(255,255,255,0.025)';
+    ctx.beginPath();
+    ctx.ellipse(
+      140 + Math.random() * 740,
+      100 + Math.random() * 320,
+      70 + Math.random() * 80,
+      24 + Math.random() * 25,
+      Math.random() * 0.4,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+  }
 
   ctx.fillStyle = '#f8fafc';
   ctx.textAlign = 'center';
-  ctx.font = 'bold 46px "Segoe UI", system-ui, sans-serif';
-  ctx.fillText('THỰC HÀNH VẬT LÍ', 512, 120);
+  ctx.font = 'bold 44px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText('THỰC HÀNH VẬT LÍ — HÌNH 14.2', 512, 115);
 
   ctx.fillStyle = '#fde047';
-  ctx.font = 'bold 54px "Segoe UI", system-ui, sans-serif';
-  ctx.fillText('D = m / V', 512, 235);
+  ctx.font = 'bold 64px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText('D = m / V', 512, 230);
 
   ctx.fillStyle = '#e2e8f0';
   ctx.font = '32px "Segoe UI", system-ui, sans-serif';
-  ctx.fillText('V = a × b × c   |   1 g/cm³ = 1000 kg/m³', 512, 345);
+  ctx.fillText('V = a × b × c     |     1 g/cm³ = 1000 kg/m³', 512, 340);
+
+  ctx.fillStyle = '#bae6fd';
+  ctx.font = '25px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText('Đo kích thước bằng thước (mm)  ·  Cân khối lượng (g)', 512, 415);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
-  return tex;
-}
-
-/**
- * Tạo texture mặt sàn phòng thí nghiệm nhẹ nhàng
- */
-function createFloorTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d')!;
-
-  ctx.fillStyle = '#e2e8f0';
-  ctx.fillRect(0, 0, 512, 512);
-
-  ctx.strokeStyle = '#cbd5e1';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(0, 0, 256, 256);
-  ctx.strokeRect(256, 0, 256, 256);
-  ctx.strokeRect(0, 256, 256, 256);
-  ctx.strokeRect(256, 256, 256, 256);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(10, 10);
   tex.anisotropy = maxAnisotropy;
   return tex;
 }
@@ -396,7 +558,7 @@ function drawSevenSegDigit(
   ghostColor: string
 ) {
   const segs = SEVEN_SEG_MAP[char] || SEVEN_SEG_MAP[' '];
-  const t = Math.max(4, w * 0.2); // Độ dày thanh đoạn
+  const t = Math.max(4, w * 0.2);
   const halfH = h / 2;
 
   const drawHSeg = (sx: number, sy: number, sw: number, active: boolean) => {
@@ -425,7 +587,6 @@ function drawSevenSegDigit(
     ctx.fill();
   };
 
-  // A (trên), B (phải-trên), C (phải-dưới), D (dưới), E (trái-dưới), F (trái-trên), G (giữa)
   drawHSeg(x + t * 0.35, y, w - t * 0.7, segs[0] === 1);
   drawVSeg(x + w - t, y + t * 0.35, halfH - t * 0.6, segs[1] === 1);
   drawVSeg(x + w - t, y + halfH + t * 0.25, halfH - t * 0.6, segs[2] === 1);
@@ -450,6 +611,19 @@ export class PhysicsLabEngine {
   private isSoftwareGl = false;
   private maxAnisotropy = 1;
 
+  // Hậu kỳ (EffectComposer + SSAO + Bloom + SMAA) & thích ứng hiệu năng 60fps
+  private composer: EffectComposer | null = null;
+  private ssaoPass: SSAOPass | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private smaaPass: SMAAPass | null = null;
+  private usePostProcessing = true;
+  private keyLight!: THREE.DirectionalLight;
+
+  // Giám sát hiệu năng tự động hạ cấu hình nếu máy yếu
+  private perfSampleFrames = 0;
+  private perfAccumMs = 0;
+  private perfTier: 0 | 1 | 2 = 0; // 0: Đầy đủ, 1: Tắt SSAO, 2: Tắt hậu kỳ & giảm shadow
+
   // Các đối tượng 3D chính
   private woodBlockGroup!: THREE.Group;
   private woodMeshGroup!: THREE.Group;
@@ -457,6 +631,7 @@ export class PhysicsLabEngine {
   private scaleGroup!: THREE.Group;
   private scalePanGroup!: THREE.Group;
   private panHighlightRing!: THREE.Mesh;
+  private lcdMaterial!: THREE.MeshStandardMaterial;
 
   // Các nút bấm trên cân
   private btnTare!: THREE.Mesh;
@@ -477,9 +652,9 @@ export class PhysicsLabEngine {
 
   // Trạng thái khối gỗ & tư thế xoay/lật
   private blockSpecs!: WoodBlockSpecs;
-  private blockFaceStep = 0; // 0: nằm ngang, 1: nghiêng cạnh bên, 2: dựng đứng
-  private blockYawStep = 0;  // 0..3: xoay 90° quanh trục Y
-  private rulerYawStep = 0;  // 0: thước nằm ngang trục X, 1: thước dọc trục Z
+  private blockFaceStep = 0;
+  private blockYawStep = 0;
+  private rulerYawStep = 0;
 
   // Trạng thái cân điện tử
   private scaleOn = true;
@@ -493,15 +668,23 @@ export class PhysicsLabEngine {
   private panDepression = 0;
   private panTargetDepression = 0;
 
-  // Biến tương tác kéo thả (Raycaster)
+  // Biến tương tác kéo thả mượt (ease + nảy nhẹ khi đặt xuống)
   private raycaster = new THREE.Raycaster();
   private pointer = new THREE.Vector2();
   private dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  private dragTarget: 'wood' | 'ruler' | null = null;
   private dragOffset = new THREE.Vector3();
   private isDragging = false;
+  private dragTarget: 'wood' | 'ruler' | null = null;
+  private dragTargetX = 0;
+  private dragTargetZ = 0;
   private dragLiftY = 0;
   private dragTargetLiftY = 0;
+
+  // Lò xo nảy nhẹ khi đặt khối gỗ hoặc thước xuống bàn/đĩa cân
+  private woodBounceOffset = 0;
+  private woodBounceVel = 0;
+  private rulerBounceOffset = 0;
+  private rulerBounceVel = 0;
 
   // Chuyển động camera mượt (exponential damping)
   private cameraAnimating = false;
@@ -526,7 +709,10 @@ export class PhysicsLabEngine {
     this.callbacks = callbacks;
 
     this.initScene();
+    this.initPostProcessing();
     this.createLabRoom();
+    this.createLabWindow();
+    this.createLabShelf();
     this.createNotebook();
     this.createRuler();
     this.createScale();
@@ -540,10 +726,9 @@ export class PhysicsLabEngine {
   }
 
   // --------------------------------------------------------------------------
-  // 1. KHỞI TẠO CẢNH 3D, ÁNH SÁNG VÀ CAMERA
+  // 1. KHỞI TẠO RENDERER PBR, ÁNH SÁNG 3 ĐIỂM, MÔI TRƯỜNG & CAMERA
   // --------------------------------------------------------------------------
   private initScene() {
-    // Phát hiện WebGL phần mềm (SwiftShader/llvmpipe) để tối ưu hiệu năng mà vẫn giữ nguyên nội dung
     this.isSoftwareGl = (() => {
       try {
         const probe = document.createElement('canvas').getContext('webgl2');
@@ -562,11 +747,11 @@ export class PhysicsLabEngine {
     const height = Math.max(1, this.container.clientHeight);
 
     this.scene = new THREE.Scene();
-    const bgColor = new THREE.Color('#dbe7f0');
+    const bgColor = new THREE.Color('#dce8f2');
     this.scene.background = bgColor;
-    this.scene.fog = new THREE.Fog(bgColor, 55, 130);
+    this.scene.fog = new THREE.Fog(bgColor, 125, 260);
 
-    this.camera = new THREE.PerspectiveCamera(40, width / height, 0.5, 250);
+    this.camera = new THREE.PerspectiveCamera(40, width / height, 0.5, 260);
     this.camera.position.copy(this.cameraTargetPos);
 
     this.renderer = new THREE.WebGLRenderer({
@@ -577,7 +762,7 @@ export class PhysicsLabEngine {
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.style.touchAction = 'none';
@@ -586,12 +771,13 @@ export class PhysicsLabEngine {
 
     this.maxAnisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
 
-    // Môi trường phản xạ studio không cần tài nguyên ngoài
+    // Phản chiếu tự nhiên từ RoomEnvironment
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.58;
     pmrem.dispose();
 
-    // Điều khiển OrbitControls: xoay, zoom, kéo chuột phải để di chuyển
+    // Điều khiển OrbitControls
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.07;
@@ -604,44 +790,101 @@ export class PhysicsLabEngine {
       this.cameraAnimating = false;
     });
 
-    // Hệ thống ánh sáng 3 điểm ấm - lạnh dịu mắt có đổ bóng mềm
-    const hemiLight = new THREE.HemisphereLight('#f0f7ff', '#94a3b8', 0.72);
-    hemiLight.position.set(0, 45, 0);
+    // Ánh sáng cân bằng sắc nét: Hemisphere + 1 Đèn chính bóng mềm 2048 + 1 Đèn phụ dịu đối diện
+    const hemiLight = new THREE.HemisphereLight('#f0f7ff', '#94a3b8', 0.55);
+    hemiLight.position.set(0, 48, 0);
     this.scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight('#fff8eb', 1.45);
-    keyLight.position.set(22, 36, 20);
-    keyLight.castShadow = !this.isSoftwareGl;
-    keyLight.shadow.mapSize.width = 2048;
-    keyLight.shadow.mapSize.height = 2048;
-    keyLight.shadow.camera.near = 5;
-    keyLight.shadow.camera.far = 95;
-    const d = 28;
-    keyLight.shadow.camera.left = -d;
-    keyLight.shadow.camera.right = d;
-    keyLight.shadow.camera.top = d;
-    keyLight.shadow.camera.bottom = -d;
-    keyLight.shadow.bias = -0.0005;
-    keyLight.shadow.normalBias = 0.02;
-    this.scene.add(keyLight);
+    this.keyLight = new THREE.DirectionalLight('#fff7e6', 1.28);
+    this.keyLight.position.set(22, 36, 20);
+    this.keyLight.castShadow = !this.isSoftwareGl;
+    this.keyLight.shadow.mapSize.width = 2048;
+    this.keyLight.shadow.mapSize.height = 2048;
+    this.keyLight.shadow.camera.near = 6;
+    this.keyLight.shadow.camera.far = 96;
+    const d = 29;
+    this.keyLight.shadow.camera.left = -d;
+    this.keyLight.shadow.camera.right = d;
+    this.keyLight.shadow.camera.top = d;
+    this.keyLight.shadow.camera.bottom = -d;
+    this.keyLight.shadow.bias = -0.00045;
+    this.keyLight.shadow.normalBias = 0.02;
+    this.scene.add(this.keyLight);
 
-    const rimLight = new THREE.DirectionalLight('#bae6fd', 0.45);
-    rimLight.position.set(-25, 18, -22);
-    this.scene.add(rimLight);
+    // Đèn phụ yếu màu lạnh dịu phía đối diện (từ phía cửa sổ)
+    const fillLight = new THREE.DirectionalLight('#cce6ff', 0.32);
+    fillLight.position.set(-28, 18, -14);
+    this.scene.add(fillLight);
   }
 
   // --------------------------------------------------------------------------
-  // 2. TẠO KHÔNG GIAN PHÒNG THÍ NGHIỆM VÀ BÀN THÍ NGHIỆM
+  // 2. HẬU KỲ EFFECTCOMPOSER (SSAO GỌN SẮC NÉT + BLOOM CHỈ CHO LCD + SMAA)
+  // --------------------------------------------------------------------------
+  private initPostProcessing() {
+    if (this.isSoftwareGl) {
+      this.usePostProcessing = false;
+      return;
+    }
+
+    const width = Math.max(1, this.container.clientWidth);
+    const height = Math.max(1, this.container.clientHeight);
+    const pixelRatio = this.renderer.getPixelRatio();
+
+    // Dùng MSAA (samples: 4) trên RenderTarget để giữ đường nét vật thể sắc nét
+    const renderTarget = new THREE.WebGLRenderTarget(
+      Math.floor(width * pixelRatio),
+      Math.floor(height * pixelRatio),
+      { type: THREE.HalfFloatType, samples: 4 }
+    );
+
+    this.composer = new EffectComposer(this.renderer, renderTarget);
+    this.composer.setPixelRatio(pixelRatio);
+    this.composer.setSize(width, height);
+
+    const renderPass = new RenderPass(this.scene, this.camera);
+    this.composer.addPass(renderPass);
+
+    // Ambient occlusion bán kính nhỏ tạo bóng khe tiếp xúc gọn, không gây mờ toàn cảnh
+    this.ssaoPass = new SSAOPass(this.scene, this.camera, width, height, 16);
+    this.ssaoPass.kernelRadius = 0.85;
+    this.ssaoPass.minDistance = 0.0005;
+    this.ssaoPass.maxDistance = 0.015;
+    this.ssaoPass.output = SSAOPass.OUTPUT.Default;
+    this.composer.addPass(this.ssaoPass);
+
+    // Ngưỡng cao (1.45) để chỉ màn hình LCD phát sáng dịu, bề mặt bàn/gỗ/thước giữ nguyên sắc nét
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(width, height),
+      0.14,
+      0.22,
+      1.45
+    );
+    this.composer.addPass(this.bloomPass);
+
+    // SMAA khử răng cưa sắc nét trước OutputPass
+    this.smaaPass = new SMAAPass();
+    this.composer.addPass(this.smaaPass);
+
+    // OutputPass áp dụng ACESFilmicToneMapping và SRGBColorSpace
+    this.composer.addPass(new OutputPass());
+    this.usePostProcessing = true;
+  }
+
+  // --------------------------------------------------------------------------
+  // 3. TẠO KHÔNG GIAN PHÒNG THÍ NGHIỆM, BÀN NHÁM VÀ SÀN GẠCH PHẢN CHIẾU NHẸ
   // --------------------------------------------------------------------------
   private createLabRoom() {
-    // Sàn phòng thí nghiệm
-    const floorGeo = new THREE.PlaneGeometry(160, 160);
-    const floorMat = new THREE.MeshStandardMaterial({
-      map: createFloorTexture(this.maxAnisotropy),
-      roughness: 0.75,
-      metalness: 0.05,
+    // Sàn gạch men có roughnessMap phản chiếu nhẹ
+    const floorMaps = createFloorTileMaps(this.maxAnisotropy);
+    const floorMat = new THREE.MeshPhysicalMaterial({
+      map: floorMaps.colorMap,
+      roughnessMap: floorMaps.roughnessMap,
+      roughness: 1.0,
+      metalness: 0.04,
+      clearcoat: 0.22,
+      clearcoatRoughness: 0.35,
     });
-    const floor = new THREE.Mesh(floorGeo, floorMat);
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(170, 170), floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = FLOOR_Y;
     floor.receiveShadow = true;
@@ -650,47 +893,79 @@ export class PhysicsLabEngine {
     // Tường sáng phía sau và hai bên
     const wallMat = new THREE.MeshStandardMaterial({
       color: '#edf2f7',
-      roughness: 0.9,
+      roughness: 0.92,
       metalness: 0.0,
     });
-    const backWall = new THREE.Mesh(new THREE.PlaneGeometry(160, 75), wallMat);
-    backWall.position.set(0, FLOOR_Y + 37.5, -45);
+    const backWall = new THREE.Mesh(new THREE.PlaneGeometry(170, 78), wallMat);
+    backWall.position.set(0, FLOOR_Y + 39, -45);
+    backWall.receiveShadow = true;
     this.scene.add(backWall);
 
-    // Len chân tường trang nhã
-    const baseboardMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.7 });
-    const baseboard = new THREE.Mesh(new THREE.BoxGeometry(160, 3.5, 0.8), baseboardMat);
-    baseboard.position.set(0, FLOOR_Y + 1.75, -44.6);
-    this.scene.add(baseboard);
+    const leftWall = new THREE.Mesh(new THREE.PlaneGeometry(160, 78), wallMat);
+    leftWall.rotation.y = Math.PI / 2;
+    leftWall.position.set(-48, FLOOR_Y + 39, 0);
+    leftWall.receiveShadow = true;
+    this.scene.add(leftWall);
 
-    // Bảng lớp học treo trên tường sau
-    const board = new THREE.Mesh(
-      new THREE.BoxGeometry(38, 19, 0.8),
+    // Len chân tường
+    const baseboardMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.72 });
+    const backBaseboard = new THREE.Mesh(new THREE.BoxGeometry(170, 3.6, 0.8), baseboardMat);
+    backBaseboard.position.set(0, FLOOR_Y + 1.8, -44.6);
+    this.scene.add(backBaseboard);
+
+    const leftBaseboard = new THREE.Mesh(new THREE.BoxGeometry(0.8, 3.6, 160), baseboardMat);
+    leftBaseboard.position.set(-47.6, FLOOR_Y + 1.8, 0);
+    this.scene.add(leftBaseboard);
+
+    // Bảng lớp học treo tường sau có khung gỗ và khay phấn
+    const boardGroup = new THREE.Group();
+    const boardFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(40, 20.5, 0.9),
+      new THREE.MeshStandardMaterial({ color: '#9a6331', roughness: 0.62 })
+    );
+    boardGroup.add(boardFrame);
+
+    const boardFace = new THREE.Mesh(
+      new THREE.PlaneGeometry(38.2, 18.8),
       new THREE.MeshStandardMaterial({
-        map: createWallPosterTexture(this.maxAnisotropy),
-        roughness: 0.65,
+        map: createWallBoardTexture(this.maxAnisotropy),
+        roughness: 0.72,
       })
     );
-    board.position.set(0, 16, -44.4);
-    this.scene.add(board);
+    boardFace.position.z = 0.48;
+    boardGroup.add(boardFace);
 
-    // Bàn thí nghiệm lớn ở giữa phòng (mặt trên bàn đúng ở y = 0)
+    const chalkTray = new THREE.Mesh(
+      new THREE.BoxGeometry(38.6, 0.6, 1.4),
+      new THREE.MeshStandardMaterial({ color: '#7c4d25', roughness: 0.55 })
+    );
+    chalkTray.position.set(0, -10.1, 0.85);
+    boardGroup.add(chalkTray);
+
+    boardGroup.position.set(-2, 15.5, -44.2);
+    this.scene.add(boardGroup);
+
+    // Bàn thí nghiệm ở giữa phòng (mặt trên bàn đúng ở y = 0)
     const tableGroup = new THREE.Group();
-
-    // Mặt bàn sáng nhám sạch sẽ giúp các vật dụng nổi bật
-    const topGeo = new THREE.BoxGeometry(TABLE_WIDTH, TABLE_THICKNESS, TABLE_DEPTH);
-    const topMat = new THREE.MeshStandardMaterial({
-      color: '#e5e0d5',
-      roughness: 0.68,
+    const tableMaps = createTableTopMaps(this.maxAnisotropy);
+    const topMat = new THREE.MeshPhysicalMaterial({
+      map: tableMaps.colorMap,
+      roughnessMap: tableMaps.roughnessMap,
+      roughness: 1.0,
       metalness: 0.02,
+      clearcoat: 0.08,
+      clearcoatRoughness: 0.85,
     });
-    const tableTop = new THREE.Mesh(topGeo, topMat);
+    const tableTop = new THREE.Mesh(
+      new THREE.BoxGeometry(TABLE_WIDTH, TABLE_THICKNESS, TABLE_DEPTH),
+      topMat
+    );
     tableTop.position.y = -TABLE_THICKNESS / 2;
     tableTop.receiveShadow = true;
     tableTop.castShadow = true;
     tableGroup.add(tableTop);
 
-    // Viền bo cạnh bàn màu gỗ sậm nhẹ
+    // Viền bo cạnh bàn màu gỗ sậm
     const trimMat = new THREE.MeshStandardMaterial({ color: '#8c6239', roughness: 0.55 });
     const frontTrim = new THREE.Mesh(new THREE.BoxGeometry(TABLE_WIDTH + 0.4, 2.2, 0.5), trimMat);
     frontTrim.position.set(0, -1.0, TABLE_DEPTH / 2 + 0.15);
@@ -709,7 +984,7 @@ export class PhysicsLabEngine {
     tableGroup.add(rightTrim);
 
     // 4 chân bàn thép sơn tĩnh điện
-    const legMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.45, metalness: 0.5 });
+    const legMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.42, metalness: 0.55 });
     const legHeight = Math.abs(FLOOR_Y) - TABLE_THICKNESS;
     const legGeo = new THREE.BoxGeometry(2.0, legHeight, 2.0);
     const legPositions: [number, number][] = [
@@ -725,10 +1000,9 @@ export class PhysicsLabEngine {
       tableGroup.add(leg);
     }
 
-    // Khung giằng dưới mặt bàn
     const apron = new THREE.Mesh(
       new THREE.BoxGeometry(TABLE_WIDTH - 6, 2.4, TABLE_DEPTH - 6),
-      new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.6, metalness: 0.2 })
+      new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.55, metalness: 0.25 })
     );
     apron.position.y = -TABLE_THICKNESS - 1.2;
     tableGroup.add(apron);
@@ -737,27 +1011,180 @@ export class PhysicsLabEngine {
   }
 
   // --------------------------------------------------------------------------
-  // 3. TẠO CUỐN SỔ GHI CHÉP / PHIẾU THỰC HÀNH TRÊN BÀN
+  // 4. CỬA SỔ PHÒNG THÍ NGHIỆM CÓ ÁNH SÁNG NGOÀI TRỜI
+  // --------------------------------------------------------------------------
+  private createLabWindow() {
+    const winGroup = new THREE.Group();
+
+    // Kính sáng bầu trời ban ngày dịu mắt, không gây lóa bloom
+    const skyGlass = new THREE.Mesh(
+      new THREE.PlaneGeometry(24, 18),
+      new THREE.MeshStandardMaterial({
+        color: '#dbeafe',
+        emissive: '#bfdbfe',
+        emissiveIntensity: 0.55,
+        roughness: 0.18,
+      })
+    );
+    winGroup.add(skyGlass);
+
+    // Khung cửa sổ và nan chia ô
+    const frameMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.35 });
+    const topBar = new THREE.Mesh(new THREE.BoxGeometry(25.2, 1.0, 1.2), frameMat);
+    topBar.position.y = 9.2;
+    const botBar = new THREE.Mesh(new THREE.BoxGeometry(26.0, 1.2, 2.2), frameMat);
+    botBar.position.y = -9.2;
+    const leftBar = new THREE.Mesh(new THREE.BoxGeometry(1.0, 18.4, 1.2), frameMat);
+    leftBar.position.x = -12.1;
+    const rightBar = leftBar.clone();
+    rightBar.position.x = 12.1;
+    const midV = new THREE.Mesh(new THREE.BoxGeometry(0.6, 18, 0.9), frameMat);
+    const midH = new THREE.Mesh(new THREE.BoxGeometry(24, 0.6, 0.9), frameMat);
+    midH.position.y = 1.2;
+
+    winGroup.add(topBar, botBar, leftBar, rightBar, midV, midH);
+    winGroup.rotation.y = Math.PI / 2;
+    winGroup.position.set(-47.4, 12, -8);
+    this.scene.add(winGroup);
+  }
+
+  // --------------------------------------------------------------------------
+  // 5. KỆ THÍ NGHIỆM CÓ ỐNG NGHIỆM VÀ BÌNH TAM GIÁC THỦY TINH TRONG SUỐT
+  // --------------------------------------------------------------------------
+  private createLabShelf() {
+    const shelfGroup = new THREE.Group();
+
+    const woodShelfMat = new THREE.MeshStandardMaterial({ color: '#b47b44', roughness: 0.62 });
+    const bracketMat = new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.65, roughness: 0.35 });
+
+    // Tấm kệ gỗ gắn tường phía sau bên phải
+    const plank = new THREE.Mesh(new THREE.BoxGeometry(22, 0.8, 6.2), woodShelfMat);
+    plank.castShadow = true;
+    plank.receiveShadow = true;
+    shelfGroup.add(plank);
+
+    for (const bx of [-8.2, 8.2]) {
+      const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.7, 3.4, 5.2), bracketMat);
+      bracket.position.set(bx, -2.1, -0.3);
+      shelfGroup.add(bracket);
+    }
+
+    // Vật liệu thủy tinh trong suốt cho ống nghiệm và bình tam giác
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: '#f0f9ff',
+      roughness: 0.06,
+      metalness: 0.0,
+      transmission: this.isSoftwareGl ? 0 : 0.88,
+      transparent: true,
+      opacity: this.isSoftwareGl ? 0.36 : 1.0,
+      ior: 1.5,
+      thickness: 0.6,
+      clearcoat: 1.0,
+      depthWrite: this.isSoftwareGl ? false : true,
+    });
+
+    // Giá gỗ đựng 4 ống nghiệm
+    const rackGroup = new THREE.Group();
+    const rackBase = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.45, 2.6), woodShelfMat);
+    rackBase.position.y = 0.225;
+    const rackTop = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.35, 2.6), woodShelfMat);
+    rackTop.position.y = 3.2;
+    const postL = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 3.1, 12), woodShelfMat);
+    postL.position.set(-3.7, 1.7, 0);
+    const postR = postL.clone();
+    postR.position.x = 3.7;
+    rackGroup.add(rackBase, rackTop, postL, postR);
+
+    const tubeColors = ['#38bdf8', '#34d399', '#fbbf24', '#f87171'];
+    for (let i = 0; i < 4; i++) {
+      const tx = -2.4 + i * 1.6;
+      const tubeGeo = new THREE.CapsuleGeometry(0.42, 4.4, 8, 18);
+      const tube = new THREE.Mesh(tubeGeo, glassMat);
+      tube.position.set(tx, 3.1, 0);
+      rackGroup.add(tube);
+
+      const liquid = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.32, 2.1, 6, 14),
+        new THREE.MeshPhysicalMaterial({
+          color: tubeColors[i],
+          roughness: 0.15,
+          transparent: true,
+          opacity: 0.78,
+        })
+      );
+      liquid.position.set(tx, 2.0, 0);
+      rackGroup.add(liquid);
+    }
+    rackGroup.position.set(-4.8, 0.4, 0.2);
+    shelfGroup.add(rackGroup);
+
+    // Hai bình tam giác (Erlenmeyer flask) tạo bằng LatheGeometry
+    const createErlenmeyerFlask = (scale: number, liquidColor: string) => {
+      const flaskGroup = new THREE.Group();
+      const pts = [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(1.9, 0.0),
+        new THREE.Vector2(2.1, 0.35),
+        new THREE.Vector2(0.75, 3.6),
+        new THREE.Vector2(0.72, 5.2),
+        new THREE.Vector2(0.92, 5.45),
+      ];
+      const flaskGeo = new THREE.LatheGeometry(pts, 28);
+      const flaskMesh = new THREE.Mesh(flaskGeo, glassMat);
+      flaskMesh.scale.setScalar(scale);
+      flaskGroup.add(flaskMesh);
+
+      const liqPts = [
+        new THREE.Vector2(0.0, 0.15),
+        new THREE.Vector2(1.72, 0.15),
+        new THREE.Vector2(1.85, 0.4),
+        new THREE.Vector2(1.18, 2.1),
+        new THREE.Vector2(0.0, 2.1),
+      ];
+      const liqMesh = new THREE.Mesh(
+        new THREE.LatheGeometry(liqPts, 24),
+        new THREE.MeshPhysicalMaterial({
+          color: liquidColor,
+          roughness: 0.12,
+          transparent: true,
+          opacity: 0.75,
+        })
+      );
+      liqMesh.scale.setScalar(scale);
+      flaskGroup.add(liqMesh);
+      return flaskGroup;
+    };
+
+    const flask1 = createErlenmeyerFlask(0.92, '#0ea5e9');
+    flask1.position.set(3.2, 0.4, 0.3);
+    const flask2 = createErlenmeyerFlask(0.74, '#a855f7');
+    flask2.position.set(7.4, 0.4, -0.2);
+    shelfGroup.add(flask1, flask2);
+
+    shelfGroup.position.set(27, 13.5, -41.4);
+    this.scene.add(shelfGroup);
+  }
+
+  // --------------------------------------------------------------------------
+  // 6. TẠO CUỐN SỔ GHI CHÉP / PHIẾU THỰC HÀNH TRÊN BÀN
   // --------------------------------------------------------------------------
   private createNotebook() {
     const nbGroup = new THREE.Group();
 
-    // Bìa cứng xanh dương đậm
     const cover = new THREE.Mesh(
       new THREE.BoxGeometry(9.2, 0.35, 11.8),
-      new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.7 })
+      new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.65 })
     );
     cover.position.y = 0.175;
     cover.castShadow = true;
     cover.receiveShadow = true;
     nbGroup.add(cover);
 
-    // Tập giấy trắng
     const pages = new THREE.Mesh(
       new THREE.BoxGeometry(8.6, 0.45, 11.2),
       new THREE.MeshStandardMaterial({
         map: createNotebookPageTexture(this.maxAnisotropy),
-        roughness: 0.85,
+        roughness: 0.86,
       })
     );
     pages.position.set(0.15, 0.42, 0);
@@ -765,8 +1192,7 @@ export class PhysicsLabEngine {
     pages.receiveShadow = true;
     nbGroup.add(pages);
 
-    // Gáy lò xo kim loại
-    const coilMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.8, roughness: 0.25 });
+    const coilMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.85, roughness: 0.22 });
     for (let i = -4.8; i <= 4.8; i += 0.96) {
       const ring = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.05, 8, 16), coilMat);
       ring.rotation.y = Math.PI / 2;
@@ -774,11 +1200,10 @@ export class PhysicsLabEngine {
       nbGroup.add(ring);
     }
 
-    // Cây bút chì đặt cạnh sổ cho sinh động
     const pencilGroup = new THREE.Group();
     const pencilBody = new THREE.Mesh(
       new THREE.CylinderGeometry(0.22, 0.22, 8.2, 6),
-      new THREE.MeshStandardMaterial({ color: '#f59e0b', roughness: 0.45 })
+      new THREE.MeshStandardMaterial({ color: '#f59e0b', roughness: 0.4 })
     );
     pencilBody.rotation.z = Math.PI / 2;
     pencilBody.castShadow = true;
@@ -810,10 +1235,9 @@ export class PhysicsLabEngine {
   }
 
   // --------------------------------------------------------------------------
-  // 4. HÀM createWoodBlock(): TẠO KHỐI GỖ HÌNH HỘP CHỮ NHẬT NGẪU NHIÊN
+  // 7. HÀM createWoodBlock(): KHỐI GỖ VÁT CẠNH (BEVEL) + BUMP & ROUGHNESS MAP
   // --------------------------------------------------------------------------
   public createWoodBlock() {
-    // Xóa khối gỗ cũ nếu đã tồn tại
     if (this.woodBlockGroup) {
       this.scene.remove(this.woodBlockGroup);
       this.woodBlockGroup.traverse((obj) => {
@@ -826,7 +1250,6 @@ export class PhysicsLabEngine {
       });
     }
 
-    // Sinh kích thước ngẫu nhiên theo đề bài (làm tròn 0.2 cm để dễ đọc chính xác trên thước mm)
     const randStep = (min: number, max: number, step: number) => {
       const steps = Math.round((max - min) / step);
       return Number((min + Math.floor(Math.random() * (steps + 1)) * step).toFixed(1));
@@ -848,38 +1271,40 @@ export class PhysicsLabEngine {
       volumeTrue,
     };
 
-    // Đặt lại trạng thái vị trí và cân
     this.blockFaceStep = 0;
     this.blockYawStep = 0;
     this.isBlockOnScale = false;
     this.panTargetDepression = 0;
     this.isSettling = false;
     this.currentScaleTrialGrams = 0;
+    this.woodBounceOffset = 0;
+    this.woodBounceVel = 0;
 
     this.woodBlockGroup = new THREE.Group();
     this.woodMeshGroup = new THREE.Group();
 
-    const sideTex = createWoodSideTexture(this.maxAnisotropy);
-    const endTex = createWoodEndTexture(this.maxAnisotropy);
+    const sideMaps = createWoodSideMaps(this.maxAnisotropy);
+    const endMaps = createWoodEndMaps(this.maxAnisotropy);
 
     const sideMat = new THREE.MeshStandardMaterial({
-      map: sideTex,
-      roughness: 0.72,
+      map: sideMaps.colorMap,
+      bumpMap: sideMaps.bumpMap,
+      bumpScale: 0.045,
+      roughnessMap: sideMaps.roughnessMap,
+      roughness: 0.92,
       metalness: 0.02,
     });
     const endMat = new THREE.MeshStandardMaterial({
-      map: endTex,
-      roughness: 0.78,
-      metalness: 0.02,
-    });
-    const edgeMat = new THREE.MeshStandardMaterial({
-      color: '#a86f32',
-      roughness: 0.6,
+      map: endMaps.colorMap,
+      bumpMap: endMaps.bumpMap,
+      bumpScale: 0.055,
+      roughnessMap: endMaps.roughnessMap,
+      roughness: 0.95,
       metalness: 0.02,
     });
 
-    // Thân khối gỗ chính (tạo 6 mặt với thớ gỗ dọc và thớ đầu gỗ chân thực)
-    const coreGeo = new THREE.BoxGeometry(lengthA, heightC, widthB);
+    // Khối gỗ bo vát cạnh (bevel) mượt bằng RoundedBoxGeometry
+    const coreGeo = new RoundedBoxGeometry(lengthA, heightC, widthB, 2, 0.14);
     const coreMesh = new THREE.Mesh(coreGeo, [
       endMat,  // +X
       endMat,  // -X
@@ -892,26 +1317,9 @@ export class PhysicsLabEngine {
     coreMesh.receiveShadow = true;
     this.woodMeshGroup.add(coreMesh);
 
-    // Tạo các thanh nẹp vát cạnh tinh tế tạo cảm giác đa phần (composite) sắc nét
-    const bevel = 0.07;
-    const edgePositions: Array<{ size: [number, number, number]; pos: [number, number, number] }> = [
-      { size: [lengthA, bevel, bevel], pos: [0, heightC / 2 - bevel / 2, widthB / 2 - bevel / 2] },
-      { size: [lengthA, bevel, bevel], pos: [0, heightC / 2 - bevel / 2, -widthB / 2 + bevel / 2] },
-      { size: [lengthA, bevel, bevel], pos: [0, -heightC / 2 + bevel / 2, widthB / 2 - bevel / 2] },
-      { size: [lengthA, bevel, bevel], pos: [0, -heightC / 2 + bevel / 2, -widthB / 2 + bevel / 2] },
-      { size: [bevel, bevel, widthB], pos: [lengthA / 2 - bevel / 2, heightC / 2 - bevel / 2, 0] },
-      { size: [bevel, bevel, widthB], pos: [-lengthA / 2 + bevel / 2, heightC / 2 - bevel / 2, 0] },
-    ];
-    for (const edge of edgePositions) {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(...edge.size), edgeMat);
-      m.position.set(...edge.pos);
-      this.woodMeshGroup.add(m);
-    }
-
     this.woodBlockGroup.add(this.woodMeshGroup);
     this.applyWoodOrientation();
 
-    // Đặt khối gỗ ở vị trí mặc định bên trái bàn, gần thước kẻ
     this.woodBlockGroup.position.set(-8.5, 0, 1.2);
     this.scene.add(this.woodBlockGroup);
 
@@ -920,21 +1328,16 @@ export class PhysicsLabEngine {
     this.emitState();
   }
 
-  /**
-   * Tính kích thước bao (bounding box) theo hướng xoay/lật hiện tại của khối gỗ
-   */
   private getCurrentBlockExtents(): { x: number; y: number; z: number } {
     const { lengthA: a, widthB: b, heightC: c } = this.blockSpecs;
     let dx = a;
     let dy = c;
     let dz = b;
     if (this.blockFaceStep === 1) {
-      // Lật nằm nghiêng để đo cạnh c nằm ngang theo chiều Z hoặc X
       dx = a;
       dy = b;
       dz = c;
     } else if (this.blockFaceStep === 2) {
-      // Dựng đứng khối gỗ
       dx = c;
       dy = a;
       dz = b;
@@ -945,13 +1348,8 @@ export class PhysicsLabEngine {
     return { x: dx, y: dy, z: dz };
   }
 
-  /**
-   * Cập nhật ma trận xoay cho khối gỗ sao cho đáy luôn chạm phẳng mặt bàn hoặc đĩa cân
-   */
   private applyWoodOrientation() {
     this.woodMeshGroup.rotation.set(0, 0, 0);
-
-    // Áp dụng góc lật mặt (faceStep) trước rồi mới xoay ngang (yawStep) bằng Euler YXZ
     const euler = new THREE.Euler(0, 0, 0, 'YXZ');
     euler.y = (this.blockYawStep * Math.PI) / 2;
     if (this.blockFaceStep === 1) {
@@ -960,7 +1358,6 @@ export class PhysicsLabEngine {
       euler.z = Math.PI / 2;
     }
     this.woodMeshGroup.rotation.copy(euler);
-
     const ext = this.getCurrentBlockExtents();
     this.woodMeshGroup.position.y = ext.y / 2;
   }
@@ -980,7 +1377,7 @@ export class PhysicsLabEngine {
   }
 
   // --------------------------------------------------------------------------
-  // 5. HÀM createRuler(): TẠO THƯỚC KẺ NHỰA XANH LÁ (0 - 10 CM)
+  // 8. HÀM createRuler(): THƯỚC NHỰA XANH BÓNG VẠCH CHIA SẮC NÉT
   // --------------------------------------------------------------------------
   public createRuler() {
     this.rulerGroup = new THREE.Group();
@@ -989,14 +1386,13 @@ export class PhysicsLabEngine {
     const widthZ = 2.6;
     const thickness = 0.24;
 
-    // Thân thước nhựa xanh lá trong nhẹ (bóng mờ như thước học sinh)
-    const bodyGeo = new THREE.BoxGeometry(totalLen, thickness, widthZ);
+    const bodyGeo = new RoundedBoxGeometry(totalLen, thickness, widthZ, 2, 0.05);
     const bodyMat = new THREE.MeshPhysicalMaterial({
       color: '#16a34a',
-      roughness: 0.26,
+      roughness: 0.2,
       metalness: 0.02,
-      clearcoat: 0.65,
-      clearcoatRoughness: 0.2,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.12,
       transparent: true,
       opacity: 0.9,
     });
@@ -1006,12 +1402,11 @@ export class PhysicsLabEngine {
     bodyMesh.receiveShadow = true;
     this.rulerGroup.add(bodyMesh);
 
-    // Mặt in vạch chia 0 - 10 cm và vạch mm sắc nét
     const scaleTex = createRulerScaleTexture(this.maxAnisotropy);
     const scaleFaceGeo = new THREE.PlaneGeometry(totalLen, widthZ);
     const scaleFaceMat = new THREE.MeshStandardMaterial({
       map: scaleTex,
-      roughness: 0.35,
+      roughness: 0.3,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -1022,16 +1417,14 @@ export class PhysicsLabEngine {
     scaleFace.receiveShadow = true;
     this.rulerGroup.add(scaleFace);
 
-    // Gờ cầm tay ở giữa thước tạo khối 3D nổi bật
     const gripMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(7.2, 0.14, 0.42),
-      new THREE.MeshStandardMaterial({ color: '#15803d', roughness: 0.35 })
+      new RoundedBoxGeometry(7.2, 0.15, 0.44, 2, 0.04),
+      new THREE.MeshPhysicalMaterial({ color: '#15803d', roughness: 0.26, clearcoat: 0.6 })
     );
     gripMesh.position.set(0, thickness + 0.07, 0.42);
     gripMesh.castShadow = true;
     this.rulerGroup.add(gripMesh);
 
-    // Đặt thước ở phía trước bên trái bàn thí nghiệm
     this.rulerGroup.position.set(-8.5, 0, 7.2);
     this.scene.add(this.rulerGroup);
   }
@@ -1044,129 +1437,135 @@ export class PhysicsLabEngine {
   }
 
   // --------------------------------------------------------------------------
-  // 6. HÀM createScale(): TẠO CÂN ĐIỆN TỬ (VÀNG - CAM - ĐĨA ĐỎ - LCD XANH)
+  // 9. HÀM createScale(): CÂN VỎ NHỰA BÓNG, MẶT ĐIỀU KHIỂN NGHIÊNG ĐÚNG CHIỀU
   // --------------------------------------------------------------------------
   public createScale() {
     this.scaleGroup = new THREE.Group();
 
-    // 1) Phần đế dưới màu cam
-    const baseMat = new THREE.MeshStandardMaterial({
+    // Đế dưới nhựa cam bo cạnh chắc chắn
+    const baseMat = new THREE.MeshPhysicalMaterial({
       color: '#ea580c',
-      roughness: 0.45,
-      metalness: 0.05,
+      roughness: 0.24,
+      metalness: 0.04,
+      clearcoat: 0.78,
+      clearcoatRoughness: 0.18,
     });
-    const baseMesh = new THREE.Mesh(new THREE.BoxGeometry(14.6, 1.55, 16.4), baseMat);
-    baseMesh.position.y = 0.95;
+    const baseMesh = new THREE.Mesh(new RoundedBoxGeometry(14.8, 1.45, 16.8, 3, 0.24), baseMat);
+    baseMesh.position.set(0, 0.92, 0);
     baseMesh.castShadow = true;
     baseMesh.receiveShadow = true;
     this.scaleGroup.add(baseMesh);
 
-    // 4 chân cao su chống trượt ở đáy cân
     const footMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.85 });
-    const footGeo = new THREE.CylinderGeometry(0.65, 0.72, 0.25, 16);
+    const footGeo = new THREE.CylinderGeometry(0.65, 0.72, 0.24, 16);
     for (const [fx, fz] of [
-      [-6.0, -6.8],
-      [6.0, -6.8],
-      [-6.0, 6.8],
-      [6.0, 6.8],
+      [-6.0, -7.0],
+      [6.0, -7.0],
+      [-6.0, 7.0],
+      [6.0, 7.0],
     ]) {
       const foot = new THREE.Mesh(footGeo, footMat);
-      foot.position.set(fx, 0.125, fz);
+      foot.position.set(fx, 0.12, fz);
       this.scaleGroup.add(foot);
     }
 
-    // 2) Thân trên màu vàng tươi
-    const yellowMat = new THREE.MeshStandardMaterial({
+    // Thân trên nhựa bóng vàng liền khối cho khoang đặt đĩa cân
+    const yellowMat = new THREE.MeshPhysicalMaterial({
       color: '#facc15',
-      roughness: 0.36,
-      metalness: 0.05,
+      roughness: 0.22,
+      metalness: 0.03,
+      clearcoat: 0.82,
+      clearcoatRoughness: 0.15,
     });
-    const upperBody = new THREE.Mesh(new THREE.BoxGeometry(13.8, 1.85, 13.6), yellowMat);
-    upperBody.position.set(0, 2.6, -1.0);
+    const upperBody = new THREE.Mesh(new RoundedBoxGeometry(13.8, 1.95, 11.8, 3, 0.22), yellowMat);
+    upperBody.position.set(0, 2.55, -2.0);
     upperBody.castShadow = true;
     upperBody.receiveShadow = true;
     this.scaleGroup.add(upperBody);
 
-    // Bảng điều khiển nghiêng ở mặt trước cân
+    // Mặt điều khiển phía trước nghiêng VỀ PHÍA NGƯỜI HỌC (+X rotation hướng +Z về phía camera)
     const consoleGroup = new THREE.Group();
-    consoleGroup.position.set(0, 2.35, 6.55);
-    consoleGroup.rotation.x = -0.38;
+    consoleGroup.position.set(0, 2.05, 5.55);
+    consoleGroup.rotation.x = 0.35;
 
-    const consoleBox = new THREE.Mesh(new THREE.BoxGeometry(13.6, 0.85, 3.6), yellowMat);
+    const consoleBox = new THREE.Mesh(new RoundedBoxGeometry(13.8, 1.5, 4.4, 3, 0.2), yellowMat);
     consoleBox.castShadow = true;
     consoleBox.receiveShadow = true;
     consoleGroup.add(consoleBox);
 
-    // Khung viền màn hình LCD
+    // Viền đen khung màn hình LCD đặt sát mặt trên cụm điều khiển (y = 0.75)
     const lcdBezel = new THREE.Mesh(
-      new THREE.BoxGeometry(7.2, 0.22, 2.25),
-      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.5 })
+      new RoundedBoxGeometry(7.0, 0.16, 2.45, 2, 0.06),
+      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.38, metalness: 0.18 })
     );
-    lcdBezel.position.set(-2.35, 0.42, -0.38);
+    lcdBezel.position.set(-2.5, 0.74, -0.1);
     consoleGroup.add(lcdBezel);
 
-    // Màn hình LCD xanh lá hiển thị 7 đoạn (CanvasTexture cập nhật động)
     this.lcdCanvas = document.createElement('canvas');
-    this.lcdCanvas.width = 512;
-    this.lcdCanvas.height = 176;
+    this.lcdCanvas.width = 768;
+    this.lcdCanvas.height = 256;
     this.lcdCtx = this.lcdCanvas.getContext('2d')!;
     this.lcdTexture = new THREE.CanvasTexture(this.lcdCanvas);
     this.lcdTexture.colorSpace = THREE.SRGBColorSpace;
     this.lcdTexture.anisotropy = this.maxAnisotropy;
 
-    const lcdScreen = new THREE.Mesh(
-      new THREE.PlaneGeometry(6.6, 1.75),
-      new THREE.MeshStandardMaterial({
-        map: this.lcdTexture,
-        roughness: 0.25,
-        emissive: '#4d7c0f',
-        emissiveMap: this.lcdTexture,
-        emissiveIntensity: 0.22,
-      })
-    );
+    // Màn hình LCD phát sáng dịu khi bật (vượt ngưỡng bloom 1.45), chữ tối rõ nét
+    this.lcdMaterial = new THREE.MeshStandardMaterial({
+      map: this.lcdTexture,
+      roughness: 0.18,
+      metalness: 0.04,
+      emissive: '#a3e635',
+      emissiveMap: this.lcdTexture,
+      emissiveIntensity: 1.6,
+    });
+    const lcdScreen = new THREE.Mesh(new THREE.PlaneGeometry(6.35, 1.88), this.lcdMaterial);
     lcdScreen.rotation.x = -Math.PI / 2;
-    lcdScreen.position.set(-2.35, 0.545, -0.38);
+    lcdScreen.position.set(-2.5, 0.835, -0.1);
     consoleGroup.add(lcdScreen);
 
-    // Nhãn tên 3 nút bấm (TARE, UNITS, ON/OFF)
+    // Nhãn chức năng TARE / UNITS / ON/OFF ngay phía dưới 3 nút bấm
     const labelStrip = new THREE.Mesh(
-      new THREE.PlaneGeometry(6.0, 1.0),
+      new THREE.PlaneGeometry(5.8, 0.96),
       new THREE.MeshStandardMaterial({
         map: createScaleLabelsTexture(this.maxAnisotropy),
-        roughness: 0.5,
+        roughness: 0.35,
       })
     );
     labelStrip.rotation.x = -Math.PI / 2;
-    labelStrip.position.set(3.55, 0.435, 0.72);
+    labelStrip.position.set(3.65, 0.76, 0.9);
     consoleGroup.add(labelStrip);
 
-    // 3 nút bấm vật lý tương tác được: TARE (đỏ), UNITS (xanh dương), ON/OFF (vàng)
+    const ringMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.45, metalness: 0.4 });
     const makeScaleButton = (color: string, x: number, actionName: string) => {
-      const btnGeo = new THREE.CylinderGeometry(0.62, 0.68, 0.34, 24);
-      const btnMat = new THREE.MeshStandardMaterial({
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.76, 0.12, 24), ringMat);
+      collar.position.set(x, 0.75, -0.35);
+      consoleGroup.add(collar);
+
+      const btnGeo = new THREE.CylinderGeometry(0.58, 0.64, 0.34, 24);
+      const btnMat = new THREE.MeshPhysicalMaterial({
         color,
-        roughness: 0.32,
-        metalness: 0.08,
+        roughness: 0.25,
+        metalness: 0.05,
+        clearcoat: 0.65,
       });
       const btn = new THREE.Mesh(btnGeo, btnMat);
-      btn.position.set(x, 0.52, -0.35);
+      btn.position.set(x, 0.88, -0.35);
       btn.castShadow = true;
-      btn.userData = { scaleAction: actionName, baseY: 0.52 };
+      btn.userData = { scaleAction: actionName, baseY: 0.88 };
       consoleGroup.add(btn);
       this.clickableButtons.push(btn);
       return btn;
     };
 
     this.btnTare = makeScaleButton('#dc2626', 1.85, 'tare');
-    this.btnUnits = makeScaleButton('#2563eb', 3.55, 'units');
-    this.btnOnOff = makeScaleButton('#eab308', 5.25, 'power');
+    this.btnUnits = makeScaleButton('#2563eb', 3.65, 'units');
+    this.btnOnOff = makeScaleButton('#eab308', 5.45, 'power');
 
     this.scaleGroup.add(consoleGroup);
 
-    // 3) Trụ cảm biến và đĩa cân tròn màu đỏ có thể lún nhẹ khi đặt vật
     const wellMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(2.3, 2.5, 0.25, 32),
-      new THREE.MeshStandardMaterial({ color: '#ca8a04', roughness: 0.5 })
+      new THREE.CylinderGeometry(2.3, 2.5, 0.24, 32),
+      new THREE.MeshStandardMaterial({ color: '#ca8a04', roughness: 0.45 })
     );
     wellMesh.position.set(0, 3.55, PAN_OFFSET_Z);
     this.scaleGroup.add(wellMesh);
@@ -1176,33 +1575,33 @@ export class PhysicsLabEngine {
 
     const stem = new THREE.Mesh(
       new THREE.CylinderGeometry(1.15, 1.15, 0.9, 24),
-      new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.85, roughness: 0.25 })
+      new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.9, roughness: 0.2 })
     );
     stem.position.y = -0.6;
     this.scalePanGroup.add(stem);
 
+    // Đĩa cân kim loại sơn đỏ có phản chiếu nhẹ tự nhiên
     const panMat = new THREE.MeshPhysicalMaterial({
       color: '#dc2626',
-      roughness: 0.3,
-      metalness: 0.08,
-      clearcoat: 0.45,
+      metalness: 0.66,
+      roughness: 0.2,
+      clearcoat: 0.58,
+      clearcoatRoughness: 0.14,
     });
-    const panDisk = new THREE.Mesh(new THREE.CylinderGeometry(PAN_RADIUS, PAN_RADIUS * 0.94, 0.58, 48), panMat);
-    panDisk.position.y = -0.29;
+    const panDisk = new THREE.Mesh(new THREE.CylinderGeometry(PAN_RADIUS, PAN_RADIUS * 0.94, 0.56, 48), panMat);
+    panDisk.position.y = -0.28;
     panDisk.castShadow = true;
     panDisk.receiveShadow = true;
     this.scalePanGroup.add(panDisk);
 
-    // Vòng gờ trang trí trên đĩa cân
     const innerRing = new THREE.Mesh(
       new THREE.TorusGeometry(PAN_RADIUS * 0.72, 0.055, 12, 48),
-      new THREE.MeshStandardMaterial({ color: '#b91c1c', roughness: 0.4 })
+      new THREE.MeshStandardMaterial({ color: '#991b1b', metalness: 0.75, roughness: 0.24 })
     );
     innerRing.rotation.x = Math.PI / 2;
     innerRing.position.y = 0.01;
     this.scalePanGroup.add(innerRing);
 
-    // Vòng sáng báo vùng đặt khối gỗ khi đang kéo gần đĩa cân
     this.panHighlightRing = new THREE.Mesh(
       new THREE.RingGeometry(PAN_RADIUS * 0.78, PAN_RADIUS * 0.92, 48),
       new THREE.MeshBasicMaterial({
@@ -1222,7 +1621,7 @@ export class PhysicsLabEngine {
   }
 
   // --------------------------------------------------------------------------
-  // 7. ĐƯỜNG GIÓNG ĐỨT NÉT VÀ MŨI TÊN CHỈ VẠCH TRÊN THƯỚC
+  // 10. ĐƯỜNG GIÓNG ĐỨT NÉT VÀ MŨI TÊN CHỈ VẠCH TRÊN THƯỚC
   // --------------------------------------------------------------------------
   private createAlignmentGuides() {
     const makeDashedLine = (color: string) => {
@@ -1247,7 +1646,7 @@ export class PhysicsLabEngine {
         new THREE.ConeGeometry(0.18, 0.48, 12),
         new THREE.MeshStandardMaterial({ color, roughness: 0.35 })
       );
-      cone.rotation.x = Math.PI; // Mũi nhọn chỉ thẳng xuống vạch mm trên thước
+      cone.rotation.x = Math.PI;
       cone.visible = false;
       this.scene.add(cone);
       return cone;
@@ -1259,10 +1658,6 @@ export class PhysicsLabEngine {
     this.guideMarkerRight = makeMarker('#2563eb');
   }
 
-  /**
-   * Kiểm tra khoảng cách khối gỗ và thước kẻ: nếu đặt sát nhau, vẽ đường gióng chỉ vạch thước
-   * (Không tự hiển thị số đo chiều dài để học sinh tự quan sát và đọc vạch)
-   */
   private updateAlignmentGuides() {
     if (!this.woodBlockGroup || !this.rulerGroup) return;
 
@@ -1285,7 +1680,6 @@ export class PhysicsLabEngine {
     let near = false;
 
     if (!rulerVertical) {
-      // Thước nằm ngang dọc trục X; mép vạch chia 0-10 cm ở phía -Z của thước (rz - 1.3)
       const scaleEdgeZ = rz - 1.3;
       const distZ = Math.abs(bz + ext.z / 2 - scaleEdgeZ);
       const distZAlt = Math.abs(bz - ext.z / 2 - (rz + 1.3));
@@ -1315,7 +1709,6 @@ export class PhysicsLabEngine {
         this.rulerMidWorld.set(bx, 1.4, scaleEdgeZ);
       }
     } else {
-      // Thước xoay dọc theo trục Z
       const scaleEdgeX = rx - 1.3;
       const distX = Math.abs(bx + ext.x / 2 - scaleEdgeX);
       const distXAlt = Math.abs(bx - ext.x / 2 - (rx + 1.3));
@@ -1354,7 +1747,7 @@ export class PhysicsLabEngine {
   }
 
   // --------------------------------------------------------------------------
-  // 8. HÀM updateScaleDisplay(): CẬP NHẬT MÀN HÌNH LCD 7 ĐOẠN CỦA CÂN
+  // 11. HÀM updateScaleDisplay(): CẬP NHẬT MÀN HÌNH LCD 7 ĐOẠN PHÁT SÁNG NHẸ
   // --------------------------------------------------------------------------
   public updateScaleDisplay(): string {
     const ctx = this.lcdCtx;
@@ -1362,29 +1755,27 @@ export class PhysicsLabEngine {
     const h = this.lcdCanvas.height;
 
     if (!this.scaleOn) {
-      // Khi cân TẮT: màn hình LCD xám xanh tối, không hiện số
-      ctx.fillStyle = '#4b5548';
+      ctx.fillStyle = '#434d40';
       ctx.fillRect(0, 0, w, h);
+      this.lcdMaterial.emissiveIntensity = 0.0;
       this.lcdTexture.needsUpdate = true;
       return '---';
     }
 
-    // Nền LCD xanh lá sáng cổ điển
-    ctx.fillStyle = '#a3cc49';
+    this.lcdMaterial.emissiveIntensity = 1.6;
+    ctx.fillStyle = '#9fd13b';
     ctx.fillRect(0, 0, w, h);
 
-    // Chữ báo TARE / STABLE ở góc trên LCD
-    ctx.fillStyle = '#1b2b10';
-    ctx.font = 'bold 20px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#0f1c06';
+    ctx.font = 'bold 28px "Segoe UI", system-ui, sans-serif';
     ctx.textAlign = 'left';
     if (Math.abs(this.tareOffsetGrams) > 0.01) {
-      ctx.fillText('TARE', 22, 28);
+      ctx.fillText('TARE', 30, 42);
     }
     if (!this.isSettling) {
-      ctx.fillText('STABLE', 100, 28);
+      ctx.fillText('STABLE', 142, 42);
     }
 
-    // Đổi đơn vị hiển thị
     let val = this.displayGrams - this.tareOffsetGrams;
     let decimals = 1;
     if (this.scaleUnit === 'kg') {
@@ -1395,19 +1786,17 @@ export class PhysicsLabEngine {
       decimals = 2;
     }
 
-    // Tránh hiển thị "-0.0"
     if (Math.abs(val) < Math.pow(10, -decimals) * 0.5) val = 0;
 
     const formatted = val.toFixed(decimals);
     const digitsOnly = formatted.replace('.', '');
     const dotIndexFromRight = decimals;
 
-    // Vẽ tối đa 5 ô số 7 đoạn từ phải sang trái
-    const digitW = 54;
-    const digitH = 92;
-    const gap = 16;
-    const startRightX = 398;
-    const topY = 46;
+    const digitW = 82;
+    const digitH = 136;
+    const gap = 24;
+    const startRightX = 602;
+    const topY = 68;
 
     const padded = digitsOnly.padStart(4, ' ');
     const count = padded.length;
@@ -1421,30 +1810,28 @@ export class PhysicsLabEngine {
         digitW,
         digitH,
         ch,
-        '#14220a',
-        'rgba(20, 34, 10, 0.09)'
+        '#091303',
+        'rgba(15, 28, 6, 0.08)'
       );
-      // Vẽ dấu chấm thập phân
       if (i === dotIndexFromRight) {
-        ctx.fillStyle = '#14220a';
+        ctx.fillStyle = '#091303';
         ctx.beginPath();
-        ctx.arc(dx + digitW + gap * 0.5, topY + digitH - 6, 5.5, 0, Math.PI * 2);
+        ctx.arc(dx + digitW + gap * 0.5, topY + digitH - 9, 8.5, 0, Math.PI * 2);
         ctx.fill();
       }
     }
 
-    // Vẽ đơn vị bên phải LCD
-    ctx.fillStyle = '#14220a';
-    ctx.font = 'bold 42px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#091303';
+    ctx.font = 'bold 64px "Segoe UI", system-ui, sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText(this.scaleUnit, 418, 128);
+    ctx.fillText(this.scaleUnit, 634, 188);
 
     this.lcdTexture.needsUpdate = true;
     return `${formatted} ${this.scaleUnit}`;
   }
 
   // --------------------------------------------------------------------------
-  // 9. XỬ LÝ TƯƠNG TÁC CÂN ĐIỆN TỬ (ON/OFF, TARE, UNITS, ĐẶT KHỐI GỖ)
+  // 12. TƯƠNG TÁC CÂN ĐIỆN TỬ (ON/OFF, TARE, UNITS, ĐẶT KHỐI GỖ)
   // --------------------------------------------------------------------------
   public toggleScalePower() {
     this.scaleOn = !this.scaleOn;
@@ -1476,11 +1863,8 @@ export class PhysicsLabEngine {
     this.emitState();
   }
 
-  /**
-   * Thực hiện một phép cân mới với dao động sai số ngẫu nhiên nhỏ (±0.1 g)
-   */
   public triggerWeighingMeasurement(): number {
-    const noise = (Math.random() * 2 - 1) * 0.1; // Sai số ngẫu nhiên [-0.1, +0.1] g
+    const noise = (Math.random() * 2 - 1) * 0.1;
     this.currentScaleTrialGrams = Number((this.blockSpecs.massTrue + noise).toFixed(1));
     this.isSettling = true;
     this.scaleSettleTimer = 0.72;
@@ -1488,12 +1872,11 @@ export class PhysicsLabEngine {
     return this.currentScaleTrialGrams;
   }
 
-  /**
-   * Đặt khối gỗ trực tiếp lên đĩa cân (hoặc lấy xuống) phục vụ nút bấm nhanh / đo 3 lần
-   */
   public placeBlockOnScaleAndWeigh(): number {
     this.isBlockOnScale = true;
     this.woodBlockGroup.position.set(SCALE_POS_X, PAN_BASE_TOP_Y - 0.14, SCALE_POS_Z + PAN_OFFSET_Z);
+    this.woodBounceOffset = 0.5;
+    this.woodBounceVel = -5.5;
     this.panTargetDepression = 0.14;
     if (!this.scaleOn) this.scaleOn = true;
     const measured = this.triggerWeighingMeasurement();
@@ -1502,7 +1885,7 @@ export class PhysicsLabEngine {
   }
 
   private animateScaleButton(btn: THREE.Mesh) {
-    const baseY = (btn.userData.baseY as number) || 0.52;
+    const baseY = (btn.userData.baseY as number) || 0.88;
     btn.position.y = baseY - 0.12;
     window.setTimeout(() => {
       if (!this.disposed) btn.position.y = baseY;
@@ -1510,7 +1893,7 @@ export class PhysicsLabEngine {
   }
 
   // --------------------------------------------------------------------------
-  // 10. HÀM setupInteraction(): KÉO THẢ RAYCASTER & BÀN PHÍM R / F
+  // 13. HÀM setupInteraction(): KÉO THẢ EASE MƯỢT & NẢY NHẸ KHI ĐẶT XUỐNG
   // --------------------------------------------------------------------------
   public setupInteraction() {
     const dom = this.renderer.domElement;
@@ -1526,7 +1909,7 @@ export class PhysicsLabEngine {
       updatePointer(e);
       this.raycaster.setFromCamera(this.pointer, this.camera);
 
-      // 1) Kiểm tra bấm vào 3 nút trên cân điện tử
+      // 1) Kiểm tra bấm nút trên cân
       const btnHits = this.raycaster.intersectObjects(this.clickableButtons, false);
       if (btnHits.length > 0) {
         const action = btnHits[0].object.userData.scaleAction as string;
@@ -1536,7 +1919,7 @@ export class PhysicsLabEngine {
         return;
       }
 
-      // 2) Kiểm tra chọn khối gỗ hoặc thước kẻ để kéo thả trên bàn
+      // 2) Kéo thả khối gỗ hoặc thước
       const woodHits = this.raycaster.intersectObject(this.woodBlockGroup, true);
       const rulerHits = this.raycaster.intersectObject(this.rulerGroup, true);
 
@@ -1547,6 +1930,10 @@ export class PhysicsLabEngine {
         this.dragTarget = 'wood';
         this.isDragging = true;
         this.controls.enabled = false;
+        this.woodBounceOffset = 0;
+        this.woodBounceVel = 0;
+        this.dragTargetX = this.woodBlockGroup.position.x;
+        this.dragTargetZ = this.woodBlockGroup.position.z;
         this.dragPlane.set(new THREE.Vector3(0, 1, 0), -this.woodBlockGroup.position.y);
         if (this.raycaster.ray.intersectPlane(this.dragPlane, this._intersectPt)) {
           this.dragOffset.copy(this.woodBlockGroup.position).sub(this._intersectPt);
@@ -1564,6 +1951,10 @@ export class PhysicsLabEngine {
         this.dragTarget = 'ruler';
         this.isDragging = true;
         this.controls.enabled = false;
+        this.rulerBounceOffset = 0;
+        this.rulerBounceVel = 0;
+        this.dragTargetX = this.rulerGroup.position.x;
+        this.dragTargetZ = this.rulerGroup.position.z;
         this.dragPlane.set(new THREE.Vector3(0, 1, 0), 0);
         if (this.raycaster.ray.intersectPlane(this.dragPlane, this._intersectPt)) {
           this.dragOffset.copy(this.rulerGroup.position).sub(this._intersectPt);
@@ -1578,7 +1969,6 @@ export class PhysicsLabEngine {
       this.raycaster.setFromCamera(this.pointer, this.camera);
 
       if (!this.isDragging) {
-        // Cập nhật con trỏ chuột khi di qua vật tương tác được
         const hits = this.raycaster.intersectObjects(
           [...this.clickableButtons, this.woodBlockGroup, this.rulerGroup],
           true
@@ -1588,36 +1978,16 @@ export class PhysicsLabEngine {
       }
 
       if (this.raycaster.ray.intersectPlane(this.dragPlane, this._intersectPt)) {
-        const nextX = THREE.MathUtils.clamp(
+        this.dragTargetX = THREE.MathUtils.clamp(
           this._intersectPt.x + this.dragOffset.x,
           -TABLE_WIDTH / 2 + 3.5,
           TABLE_WIDTH / 2 - 3.5
         );
-        const nextZ = THREE.MathUtils.clamp(
+        this.dragTargetZ = THREE.MathUtils.clamp(
           this._intersectPt.z + this.dragOffset.z,
           -TABLE_DEPTH / 2 + 3.5,
           TABLE_DEPTH / 2 - 3.5
         );
-
-        if (this.dragTarget === 'wood') {
-          this.woodBlockGroup.position.x = nextX;
-          this.woodBlockGroup.position.z = nextZ;
-
-          // Kiểm tra vùng đĩa cân để bật vòng sáng gợi ý thả
-          const distToPan = Math.hypot(
-            nextX - SCALE_POS_X,
-            nextZ - (SCALE_POS_Z + PAN_OFFSET_Z)
-          );
-          const overPan = distToPan <= PAN_RADIUS + 1.1;
-          (this.panHighlightRing.material as THREE.MeshBasicMaterial).opacity = overPan ? 0.72 : 0.0;
-          this.woodBlockGroup.position.y = (overPan ? PAN_BASE_TOP_Y : 0) + this.dragLiftY;
-          this.updateAlignmentGuides();
-        } else if (this.dragTarget === 'ruler') {
-          this.rulerGroup.position.x = nextX;
-          this.rulerGroup.position.z = nextZ;
-          this.rulerGroup.position.y = this.dragLiftY;
-          this.updateAlignmentGuides();
-        }
       }
     };
 
@@ -1625,8 +1995,8 @@ export class PhysicsLabEngine {
       if (!this.isDragging) return;
 
       if (this.dragTarget === 'wood') {
-        const bx = this.woodBlockGroup.position.x;
-        const bz = this.woodBlockGroup.position.z;
+        const bx = this.dragTargetX;
+        const bz = this.dragTargetZ;
         const panX = SCALE_POS_X;
         const panZ = SCALE_POS_Z + PAN_OFFSET_Z;
         const distToPan = Math.hypot(bx - panX, bz - panZ);
@@ -1634,30 +2004,36 @@ export class PhysicsLabEngine {
         (this.panHighlightRing.material as THREE.MeshBasicMaterial).opacity = 0;
 
         if (distToPan <= PAN_RADIUS + 1.1) {
-          // Tự động hút (snap) khối gỗ vào giữa đĩa cân đỏ
           this.woodBlockGroup.position.set(panX, PAN_BASE_TOP_Y - 0.14, panZ);
           this.isBlockOnScale = true;
           this.panTargetDepression = 0.14;
+          this.woodBounceOffset = 0.55;
+          this.woodBounceVel = -5.8;
           if (this.scaleOn) {
             this.triggerWeighingMeasurement();
           }
         } else {
-          // Đặt khối gỗ xuống mặt bàn (tránh chồng lên thân cân)
+          let finalX = bx;
           const inScaleBody =
             bx > SCALE_POS_X - 8.5 &&
             bx < SCALE_POS_X + 8.5 &&
             bz > SCALE_POS_Z - 9.5 &&
             bz < SCALE_POS_Z + 9.5;
           if (inScaleBody) {
-            this.woodBlockGroup.position.x = SCALE_POS_X - 10.5;
+            finalX = SCALE_POS_X - 10.5;
           }
-          this.woodBlockGroup.position.y = 0;
+          this.woodBlockGroup.position.set(finalX, 0, bz);
           this.isBlockOnScale = false;
           this.panTargetDepression = 0;
+          // Kích hoạt hiệu ứng nảy nhẹ khi đặt khối gỗ xuống mặt bàn
+          this.woodBounceOffset = 0.45;
+          this.woodBounceVel = -5.2;
         }
         this.updateAlignmentGuides();
       } else if (this.dragTarget === 'ruler') {
-        this.rulerGroup.position.y = 0;
+        this.rulerGroup.position.set(this.dragTargetX, 0, this.dragTargetZ);
+        this.rulerBounceOffset = 0.25;
+        this.rulerBounceVel = -3.8;
         this.updateAlignmentGuides();
       }
 
@@ -1689,6 +2065,15 @@ export class PhysicsLabEngine {
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
+      if (this.composer) {
+        this.composer.setSize(w, h);
+      }
+      if (this.ssaoPass) {
+        this.ssaoPass.setSize(w, h);
+      }
+      if (this.bloomPass) {
+        this.bloomPass.resolution.set(w, h);
+      }
     };
 
     dom.addEventListener('pointerdown', onPointerDown);
@@ -1708,9 +2093,6 @@ export class PhysicsLabEngine {
 
   private cleanupListeners: () => void = () => {};
 
-  // --------------------------------------------------------------------------
-  // 11. CHUYỂN GÓC NHÌN CAMERA MƯỢT MÀ
-  // --------------------------------------------------------------------------
   public setCameraPreset(preset: 'default' | 'top') {
     if (preset === 'top') {
       this.cameraTargetPos.set(-4, 36, 3.2);
@@ -1723,8 +2105,49 @@ export class PhysicsLabEngine {
   }
 
   // --------------------------------------------------------------------------
-  // 12. VÒNG LẶP ANIMATION (TỐI ƯU HIỆU NĂNG & SOFTWARE WEBGL)
+  // 14. VÒNG LẶP ANIMATION (60FPS, EASE MƯỢT, BÓNG ĐỔ ĐỘNG & TỰ HẠ KHI MÁY YẾU)
   // --------------------------------------------------------------------------
+  private stepDropBounce(offset: number, vel: number, dt: number): [number, number] {
+    if (offset <= 0.001 && Math.abs(vel) <= 0.01) return [0, 0];
+    // Lực hấp dẫn kéo xuống nhanh, khi chạm 0 thì bật nảy nhẹ có tắt dần (restitution 0.36)
+    let nextVel = vel - 42 * dt;
+    let nextOff = offset + nextVel * dt;
+    if (nextOff <= 0) {
+      nextOff = 0;
+      nextVel = Math.abs(nextVel) * 0.36;
+      if (nextVel < 0.35) nextVel = 0;
+    }
+    return [nextOff, nextVel];
+  }
+
+  private monitorAdaptivePerformance(frameMs: number) {
+    if (this.isSoftwareGl || this.perfTier >= 2) return;
+    this.perfSampleFrames++;
+    this.perfAccumMs += frameMs;
+    if (this.perfSampleFrames < 48) return;
+
+    const avgMs = this.perfAccumMs / this.perfSampleFrames;
+    this.perfSampleFrames = 0;
+    this.perfAccumMs = 0;
+
+    // Nếu trung bình khung hình chậm hơn ~36 FPS (avgMs > 27.5ms) -> tự động tối ưu
+    if (avgMs > 27.5) {
+      if (this.perfTier === 0 && this.ssaoPass) {
+        this.perfTier = 1;
+        this.ssaoPass.enabled = false;
+      } else if (this.perfTier <= 1) {
+        this.perfTier = 2;
+        this.usePostProcessing = false;
+        this.renderer.setPixelRatio(1);
+        this.keyLight.shadow.mapSize.set(1024, 1024);
+        if (this.keyLight.shadow.map) {
+          this.keyLight.shadow.map.dispose();
+          this.keyLight.shadow.map = null;
+        }
+      }
+    }
+  }
+
   private startLoop() {
     const afterDraw = (cb: () => void) => {
       const gl = this.renderer.getContext() as WebGL2RenderingContext;
@@ -1749,24 +2172,65 @@ export class PhysicsLabEngine {
 
     const tick = () => {
       if (this.disposed) return;
+      const tStart = performance.now();
       const dt = Math.min(0.05, this.clock.getDelta());
 
-      // Damping nhấc vật khi kéo
+      // Ease mượt vị trí kéo thả theo con trỏ
       if (this.isDragging) {
-        this.dragLiftY = THREE.MathUtils.damp(this.dragLiftY, this.dragTargetLiftY, 16, dt);
+        this.dragLiftY = THREE.MathUtils.damp(this.dragLiftY, this.dragTargetLiftY, 18, dt);
         if (this.dragTarget === 'wood') {
+          this.woodBlockGroup.position.x = THREE.MathUtils.damp(
+            this.woodBlockGroup.position.x,
+            this.dragTargetX,
+            24,
+            dt
+          );
+          this.woodBlockGroup.position.z = THREE.MathUtils.damp(
+            this.woodBlockGroup.position.z,
+            this.dragTargetZ,
+            24,
+            dt
+          );
           const distToPan = Math.hypot(
             this.woodBlockGroup.position.x - SCALE_POS_X,
             this.woodBlockGroup.position.z - (SCALE_POS_Z + PAN_OFFSET_Z)
           );
           const overPan = distToPan <= PAN_RADIUS + 1.1;
+          (this.panHighlightRing.material as THREE.MeshBasicMaterial).opacity = overPan ? 0.72 : 0.0;
           this.woodBlockGroup.position.y = (overPan ? PAN_BASE_TOP_Y : 0) + this.dragLiftY;
+          this.updateAlignmentGuides();
         } else if (this.dragTarget === 'ruler') {
+          this.rulerGroup.position.x = THREE.MathUtils.damp(
+            this.rulerGroup.position.x,
+            this.dragTargetX,
+            24,
+            dt
+          );
+          this.rulerGroup.position.z = THREE.MathUtils.damp(
+            this.rulerGroup.position.z,
+            this.dragTargetZ,
+            24,
+            dt
+          );
           this.rulerGroup.position.y = this.dragLiftY;
+          this.updateAlignmentGuides();
         }
+      } else {
+        // Nảy nhẹ khi đặt khối gỗ hoặc thước xuống
+        [this.woodBounceOffset, this.woodBounceVel] = this.stepDropBounce(
+          this.woodBounceOffset,
+          this.woodBounceVel,
+          dt
+        );
+        [this.rulerBounceOffset, this.rulerBounceVel] = this.stepDropBounce(
+          this.rulerBounceOffset,
+          this.rulerBounceVel,
+          dt
+        );
+        this.rulerGroup.position.y = this.rulerBounceOffset;
       }
 
-      // Damping độ lún của đĩa cân
+      // Độ lún mượt của đĩa cân
       this.panDepression = THREE.MathUtils.damp(
         this.panDepression,
         this.panTargetDepression,
@@ -1774,11 +2238,13 @@ export class PhysicsLabEngine {
         dt
       );
       this.scalePanGroup.position.y = PAN_BASE_TOP_Y - this.panDepression;
-      if (this.isBlockOnScale && !this.isDragging) {
-        this.woodBlockGroup.position.y = PAN_BASE_TOP_Y - this.panDepression;
+
+      if (!this.isDragging) {
+        this.woodBlockGroup.position.y =
+          (this.isBlockOnScale ? PAN_BASE_TOP_Y - this.panDepression : 0) + this.woodBounceOffset;
       }
 
-      // Hiệu ứng số nhảy rồi ổn định trên màn hình LCD
+      // Hiệu ứng số LCD nhảy rồi ổn định
       if (this.isSettling && this.scaleOn) {
         this.scaleSettleTimer -= dt;
         if (this.scaleSettleTimer > 0) {
@@ -1792,7 +2258,7 @@ export class PhysicsLabEngine {
         }
       }
 
-      // Chuyển động camera mượt đến góc nhìn chọn sẵn
+      // Damping chuyển góc nhìn camera
       if (this.cameraAnimating) {
         this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, this.cameraTargetPos.x, 7, dt);
         this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, this.cameraTargetPos.y, 7, dt);
@@ -1807,12 +2273,18 @@ export class PhysicsLabEngine {
       }
 
       this.controls.update();
-      this.renderer.render(this.scene, this.camera);
 
-      // Chiếu tọa độ tooltip đo thước sang 2D mỗi frame khi đang gióng thước
+      if (this.usePostProcessing && this.composer) {
+        this.composer.render();
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
+
       if (this.isMeasuringWithRuler) {
         this.emitState();
       }
+
+      this.monitorAdaptivePerformance(performance.now() - tStart);
 
       if (this.isSoftwareGl) {
         afterDraw(tick);
@@ -1861,6 +2333,9 @@ export class PhysicsLabEngine {
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
     this.cleanupListeners();
+    if (this.composer) {
+      this.composer.dispose();
+    }
     this.controls.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {

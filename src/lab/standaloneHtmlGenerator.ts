@@ -16,8 +16,6 @@ export function buildStandaloneLabHtml(): string {
       --muted: #475569;
       --accent: #0284c7;
       --accent-hover: #0369a1;
-      --ok: #059669;
-      --err: #dc2626;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -43,7 +41,7 @@ export function buildStandaloneLabHtml(): string {
     button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
     button.primary:hover { background: var(--accent-hover); }
     .main-area { display: flex; flex: 1; min-height: 0; position: relative; }
-    .viewport-wrap { flex: 1; position: relative; min-width: 0; background: #dbe7f0; }
+    .viewport-wrap { flex: 1; position: relative; min-width: 0; background: #dce8f2; }
     #canvas-container { width: 100%; height: 100%; }
     .ruler-tooltip {
       position: absolute; pointer-events: none; transform: translate(-50%, -100%);
@@ -53,7 +51,7 @@ export function buildStandaloneLabHtml(): string {
     }
     .hint-bar {
       position: absolute; left: 14px; bottom: 14px;
-      background: rgba(255, 255, 255, 0.92); border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.94); border: 1px solid var(--border);
       padding: 7px 12px; border-radius: 8px; font-size: 12px; color: var(--muted);
       pointer-events: none;
     }
@@ -199,13 +197,20 @@ export function buildStandaloneLabHtml(): string {
     import * as THREE from 'three';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+    import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+    import { SSAOPass } from 'three/addons/postprocessing/SSAOPass.js';
+    import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+    import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
+    import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-    // Biến toàn cục phòng thí nghiệm (1 đơn vị Three.js = 1 cm)
     const TABLE_WIDTH = 48, TABLE_DEPTH = 30, TABLE_THICKNESS = 2.0, FLOOR_Y = -28;
-    const SCALE_POS_X = 11.5, SCALE_POS_Z = -1.5, PAN_OFFSET_Z = -1.2, PAN_RADIUS = 5.2, PAN_BASE_TOP_Y = 4.35;
+    const SCALE_POS_X = 11.5, SCALE_POS_Z = -1.5, PAN_OFFSET_Z = -1.6, PAN_RADIUS = 5.1, PAN_BASE_TOP_Y = 4.35;
 
-    let scene, camera, renderer, controls;
-    let woodBlockGroup, woodMeshGroup, rulerGroup, scaleGroup, scalePanGroup, panHighlightRing;
+    let scene, camera, renderer, controls, composer, ssaoPass, bloomPass, keyLight;
+    let usePostProcessing = true, perfTier = 0, perfSampleFrames = 0, perfAccumMs = 0, maxAniso = 1;
+    let woodBlockGroup, woodMeshGroup, rulerGroup, scaleGroup, scalePanGroup, panHighlightRing, lcdMaterial;
     let btnTare, btnUnits, btnOnOff;
     const clickableButtons = [];
     let guideLineLeft, guideLineRight, guideMarkerLeft, guideMarkerRight;
@@ -220,7 +225,8 @@ export function buildStandaloneLabHtml(): string {
     const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2();
     const dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
     const dragOffset = new THREE.Vector3(), intersectPt = new THREE.Vector3();
-    let dragTarget = null, isDragging = false, dragLiftY = 0, dragTargetLiftY = 0;
+    let dragTarget = null, isDragging = false, dragTargetX = 0, dragTargetZ = 0, dragLiftY = 0, dragTargetLiftY = 0;
+    let woodBounceOffset = 0, woodBounceVel = 0, rulerBounceOffset = 0, rulerBounceVel = 0;
 
     let cameraAnimating = false;
     const cameraTargetPos = new THREE.Vector3(-3, 24, 30);
@@ -232,13 +238,12 @@ export function buildStandaloneLabHtml(): string {
     const container = document.getElementById('canvas-container');
     const rulerTooltip = document.getElementById('ruler-tooltip');
 
-    // Khởi tạo cảnh 3D
     function initScene() {
       scene = new THREE.Scene();
-      scene.background = new THREE.Color('#dbe7f0');
-      scene.fog = new THREE.Fog('#dbe7f0', 55, 130);
+      scene.background = new THREE.Color('#dce8f2');
+      scene.fog = new THREE.Fog('#dce8f2', 125, 260);
 
-      camera = new THREE.PerspectiveCamera(40, container.clientWidth / container.clientHeight, 0.5, 250);
+      camera = new THREE.PerspectiveCamera(40, container.clientWidth / container.clientHeight, 0.5, 260);
       camera.position.copy(cameraTargetPos);
 
       renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -246,13 +251,16 @@ export function buildStandaloneLabHtml(): string {
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.0;
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       renderer.domElement.style.touchAction = 'none';
       container.appendChild(renderer.domElement);
+      maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
 
       const pmrem = new THREE.PMREMGenerator(renderer);
       scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      scene.environmentIntensity = 0.58;
       pmrem.dispose();
 
       controls = new OrbitControls(camera, renderer.domElement);
@@ -264,97 +272,167 @@ export function buildStandaloneLabHtml(): string {
       controls.maxPolarAngle = Math.PI * 0.47;
       controls.addEventListener('start', () => { cameraAnimating = false; });
 
-      scene.add(new THREE.HemisphereLight('#f0f7ff', '#94a3b8', 0.72));
-      const keyLight = new THREE.DirectionalLight('#fff8eb', 1.45);
+      scene.add(new THREE.HemisphereLight('#f0f7ff', '#94a3b8', 0.55));
+      keyLight = new THREE.DirectionalLight('#fff7e6', 1.28);
       keyLight.position.set(22, 36, 20);
       keyLight.castShadow = true;
       keyLight.shadow.mapSize.set(2048, 2048);
-      keyLight.shadow.camera.left = -28; keyLight.shadow.camera.right = 28;
-      keyLight.shadow.camera.top = 28; keyLight.shadow.camera.bottom = -28;
-      keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.camera.left = -29; keyLight.shadow.camera.right = 29;
+      keyLight.shadow.camera.top = 29; keyLight.shadow.camera.bottom = -29;
+      keyLight.shadow.bias = -0.00045; keyLight.shadow.normalBias = 0.02;
       scene.add(keyLight);
 
-      const rimLight = new THREE.DirectionalLight('#bae6fd', 0.45);
-      rimLight.position.set(-25, 18, -22);
-      scene.add(rimLight);
+      const fillLight = new THREE.DirectionalLight('#cce6ff', 0.32);
+      fillLight.position.set(-28, 18, -14);
+      scene.add(fillLight);
+
+      const w = container.clientWidth, h = container.clientHeight, pr = renderer.getPixelRatio();
+      const rt = new THREE.WebGLRenderTarget(Math.floor(w * pr), Math.floor(h * pr), { type: THREE.HalfFloatType, samples: 4 });
+      composer = new EffectComposer(renderer, rt);
+      composer.setPixelRatio(pr); composer.setSize(w, h);
+      composer.addPass(new RenderPass(scene, camera));
+      ssaoPass = new SSAOPass(scene, camera, w, h, 16);
+      ssaoPass.kernelRadius = 0.85; ssaoPass.minDistance = 0.0005; ssaoPass.maxDistance = 0.015;
+      composer.addPass(ssaoPass);
+      bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.14, 0.22, 1.45);
+      composer.addPass(bloomPass);
+      composer.addPass(new SMAAPass(w * pr, h * pr));
+      composer.addPass(new OutputPass());
     }
 
-    // Tạo phòng và bàn thí nghiệm
     function createLabRoom() {
+      const fc = document.createElement('canvas'), fr = document.createElement('canvas');
+      fc.width = fr.width = 512; fc.height = fr.height = 512;
+      const fctx = fc.getContext('2d'), rctx = fr.getContext('2d');
+      fctx.fillStyle = '#dde5ee'; fctx.fillRect(0, 0, 512, 512);
+      fctx.fillStyle = '#d7e0ea'; fctx.fillRect(0, 0, 256, 256); fctx.fillRect(256, 256, 256, 256);
+      rctx.fillStyle = '#484848'; rctx.fillRect(0, 0, 512, 512);
+      fctx.strokeStyle = '#b6c2cf'; fctx.lineWidth = 6; rctx.strokeStyle = '#e6e6e6'; rctx.lineWidth = 8;
+      [fctx, rctx].forEach((c) => { c.strokeRect(0,0,256,256); c.strokeRect(256,0,256,256); c.strokeRect(0,256,256,256); c.strokeRect(256,256,256,256); });
+      const fMap = new THREE.CanvasTexture(fc); fMap.colorSpace = THREE.SRGBColorSpace; fMap.wrapS = fMap.wrapT = THREE.RepeatWrapping; fMap.repeat.set(11, 11);
+      const frMap = new THREE.CanvasTexture(fr); frMap.wrapS = frMap.wrapT = THREE.RepeatWrapping; frMap.repeat.set(11, 11);
       const floor = new THREE.Mesh(
-        new THREE.PlaneGeometry(160, 160),
-        new THREE.MeshStandardMaterial({ color: '#dce4ec', roughness: 0.8 })
+        new THREE.PlaneGeometry(170, 170),
+        new THREE.MeshPhysicalMaterial({ map: fMap, roughnessMap: frMap, roughness: 1.0, clearcoat: 0.22, clearcoatRoughness: 0.35 })
       );
       floor.rotation.x = -Math.PI / 2; floor.position.y = FLOOR_Y; floor.receiveShadow = true;
       scene.add(floor);
 
-      const wall = new THREE.Mesh(
-        new THREE.PlaneGeometry(160, 75),
-        new THREE.MeshStandardMaterial({ color: '#edf2f7', roughness: 0.9 })
-      );
-      wall.position.set(0, FLOOR_Y + 37.5, -45);
-      scene.add(wall);
+      const wallMat = new THREE.MeshStandardMaterial({ color: '#edf2f7', roughness: 0.92 });
+      const wall = new THREE.Mesh(new THREE.PlaneGeometry(170, 78), wallMat);
+      wall.position.set(0, FLOOR_Y + 39, -45); scene.add(wall);
+      const lWall = new THREE.Mesh(new THREE.PlaneGeometry(160, 78), wallMat);
+      lWall.rotation.y = Math.PI / 2; lWall.position.set(-48, FLOOR_Y + 39, 0); scene.add(lWall);
 
+      // Cửa sổ lấy ánh sáng tự nhiên
+      const win = new THREE.Group();
+      win.add(new THREE.Mesh(new THREE.PlaneGeometry(24, 18), new THREE.MeshStandardMaterial({ color: '#dbeafe', emissive: '#bfdbfe', emissiveIntensity: 0.55 })));
+      const fm = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.35 });
+      const tb = new THREE.Mesh(new THREE.BoxGeometry(25.2, 1, 1.2), fm); tb.position.y = 9.2;
+      const bb = new THREE.Mesh(new THREE.BoxGeometry(26, 1.2, 2.2), fm); bb.position.y = -9.2;
+      const mv = new THREE.Mesh(new THREE.BoxGeometry(0.6, 18, 0.9), fm);
+      const mh = new THREE.Mesh(new THREE.BoxGeometry(24, 0.6, 0.9), fm); mh.position.y = 1.2;
+      win.add(tb, bb, mv, mh); win.rotation.y = Math.PI / 2; win.position.set(-47.4, 12, -8);
+      scene.add(win);
+
+      // Bảng sau lưng
+      const bc = document.createElement('canvas'); bc.width = 1024; bc.height = 512;
+      const bctx = bc.getContext('2d');
+      bctx.fillStyle = '#1f4d3b'; bctx.fillRect(0, 0, 1024, 512);
+      bctx.fillStyle = '#f8fafc'; bctx.textAlign = 'center'; bctx.font = 'bold 44px sans-serif';
+      bctx.fillText('THỰC HÀNH VẬT LÍ — HÌNH 14.2', 512, 120);
+      bctx.fillStyle = '#fde047'; bctx.font = 'bold 64px sans-serif'; bctx.fillText('D = m / V', 512, 235);
+      bctx.fillStyle = '#e2e8f0'; bctx.font = '32px sans-serif'; bctx.fillText('V = a × b × c   |   1 g/cm³ = 1000 kg/m³', 512, 345);
+      const bTex = new THREE.CanvasTexture(bc); bTex.colorSpace = THREE.SRGBColorSpace;
+      const board = new THREE.Mesh(new THREE.BoxGeometry(38, 19, 0.9), new THREE.MeshStandardMaterial({ map: bTex, roughness: 0.72 }));
+      board.position.set(-2, 15.5, -44.2); scene.add(board);
+
+      // Kệ có ống nghiệm & bình tam giác thủy tinh trong suốt
+      const shelf = new THREE.Group();
+      const wm = new THREE.MeshStandardMaterial({ color: '#b47b44', roughness: 0.62 });
+      const glass = new THREE.MeshPhysicalMaterial({ color: '#f0f9ff', roughness: 0.06, transmission: 0.88, transparent: true, ior: 1.5, thickness: 0.6, clearcoat: 1.0 });
+      shelf.add(new THREE.Mesh(new THREE.BoxGeometry(22, 0.8, 6.2), wm));
+      const rack = new THREE.Group();
+      rack.add(new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.45, 2.6), wm));
+      ['#38bdf8', '#34d399', '#fbbf24', '#f87171'].forEach((col, i) => {
+        const tx = -2.4 + i * 1.6;
+        const t = new THREE.Mesh(new THREE.CapsuleGeometry(0.42, 4.4, 8, 18), glass); t.position.set(tx, 3.1, 0); rack.add(t);
+        const l = new THREE.Mesh(new THREE.CapsuleGeometry(0.32, 2.1, 6, 14), new THREE.MeshPhysicalMaterial({ color: col, transparent: true, opacity: 0.78 }));
+        l.position.set(tx, 2.0, 0); rack.add(l);
+      });
+      rack.position.set(-4.8, 0.4, 0.2); shelf.add(rack);
+      const mkFlask = (sc, col) => {
+        const fg = new THREE.Group();
+        const pts = [new THREE.Vector2(0,0), new THREE.Vector2(1.9,0), new THREE.Vector2(2.1,0.35), new THREE.Vector2(0.75,3.6), new THREE.Vector2(0.72,5.2), new THREE.Vector2(0.92,5.45)];
+        const fm2 = new THREE.Mesh(new THREE.LatheGeometry(pts, 28), glass); fm2.scale.setScalar(sc); fg.add(fm2);
+        const lpts = [new THREE.Vector2(0,0.15), new THREE.Vector2(1.72,0.15), new THREE.Vector2(1.85,0.4), new THREE.Vector2(1.18,2.1), new THREE.Vector2(0,2.1)];
+        const lm = new THREE.Mesh(new THREE.LatheGeometry(lpts, 24), new THREE.MeshPhysicalMaterial({ color: col, transparent: true, opacity: 0.75 })); lm.scale.setScalar(sc); fg.add(lm);
+        return fg;
+      };
+      const fl1 = mkFlask(0.92, '#0ea5e9'); fl1.position.set(3.2, 0.4, 0.3);
+      const fl2 = mkFlask(0.74, '#a855f7'); fl2.position.set(7.4, 0.4, -0.2);
+      shelf.add(fl1, fl2); shelf.position.set(27, 13.5, -41.4); scene.add(shelf);
+
+      // Mặt bàn nhám cao có vân nhẹ
+      const tc = document.createElement('canvas'); tc.width = tc.height = 512;
+      const tctx = tc.getContext('2d'); tctx.fillStyle = '#e7e1d6'; tctx.fillRect(0, 0, 512, 512);
+      for (let y = 0; y < 512; y += 3) { tctx.strokeStyle = 'rgba(170,158,138,0.06)'; tctx.beginPath(); tctx.moveTo(0,y); tctx.lineTo(512,y); tctx.stroke(); }
+      const tTex = new THREE.CanvasTexture(tc); tTex.colorSpace = THREE.SRGBColorSpace;
       const tableTop = new THREE.Mesh(
         new THREE.BoxGeometry(TABLE_WIDTH, TABLE_THICKNESS, TABLE_DEPTH),
-        new THREE.MeshStandardMaterial({ color: '#e5e0d5', roughness: 0.68 })
+        new THREE.MeshPhysicalMaterial({ map: tTex, roughness: 0.84, clearcoat: 0.08, clearcoatRoughness: 0.85 })
       );
-      tableTop.position.y = -TABLE_THICKNESS / 2;
-      tableTop.receiveShadow = true; tableTop.castShadow = true;
+      tableTop.position.y = -TABLE_THICKNESS / 2; tableTop.receiveShadow = true; tableTop.castShadow = true;
       scene.add(tableTop);
 
-      const legMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.45, metalness: 0.5 });
+      const legMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.42, metalness: 0.55 });
       const legH = Math.abs(FLOOR_Y) - TABLE_THICKNESS;
       for (const [lx, lz] of [[-21, -12], [21, -12], [-21, 12], [21, 12]]) {
         const leg = new THREE.Mesh(new THREE.BoxGeometry(2, legH, 2), legMat);
-        leg.position.set(lx, -TABLE_THICKNESS - legH / 2, lz);
-        leg.castShadow = true;
-        scene.add(leg);
+        leg.position.set(lx, -TABLE_THICKNESS - legH / 2, lz); leg.castShadow = true; scene.add(leg);
       }
 
-      // Sổ ghi chép làm cảnh
-      const nb = new THREE.Mesh(
-        new THREE.BoxGeometry(8.8, 0.55, 11.4),
-        new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.7 })
-      );
-      nb.position.set(-16.5, 0.275, -7.8); nb.rotation.y = 0.14; nb.castShadow = true;
-      scene.add(nb);
-      const paper = new THREE.Mesh(
-        new THREE.BoxGeometry(8.1, 0.35, 10.7),
-        new THREE.MeshStandardMaterial({ color: '#fcfaf2', roughness: 0.85 })
-      );
-      paper.position.set(-16.35, 0.58, -7.8); paper.rotation.y = 0.14;
-      scene.add(paper);
+      const nb = new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.55, 11.4), new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.65 }));
+      nb.position.set(-16.5, 0.275, -7.8); nb.rotation.y = 0.14; nb.castShadow = true; scene.add(nb);
+      const paper = new THREE.Mesh(new THREE.BoxGeometry(8.1, 0.35, 10.7), new THREE.MeshStandardMaterial({ color: '#fcfaf2', roughness: 0.86 }));
+      paper.position.set(-16.35, 0.58, -7.8); paper.rotation.y = 0.14; scene.add(paper);
     }
 
-    // Tạo texture vân gỗ bằng canvas
-    function makeWoodTexture(isEnd) {
-      const c = document.createElement('canvas'); c.width = 512; c.height = 512;
-      const ctx = c.getContext('2d');
-      ctx.fillStyle = isEnd ? '#c48642' : '#cf944f';
-      ctx.fillRect(0, 0, 512, 512);
+    function makeWoodMaps(isEnd) {
+      const s = 512, cc = document.createElement('canvas'), bc = document.createElement('canvas'), rc = document.createElement('canvas');
+      cc.width = bc.width = rc.width = s; cc.height = bc.height = rc.height = s;
+      const cCtx = cc.getContext('2d'), bCtx = bc.getContext('2d'), rCtx = rc.getContext('2d');
+      cCtx.fillStyle = isEnd ? '#c1823c' : '#cf924a'; cCtx.fillRect(0, 0, s, s);
+      bCtx.fillStyle = '#808080'; bCtx.fillRect(0, 0, s, s);
+      rCtx.fillStyle = '#c2c2c2'; rCtx.fillRect(0, 0, s, s);
       if (isEnd) {
-        for (let r = 14; r < 360; r += 13) {
-          ctx.beginPath(); ctx.ellipse(256, 270, r, r * 0.85, 0, 0, Math.PI * 2);
-          ctx.strokeStyle = 'rgba(102, 55, 16, 0.22)'; ctx.lineWidth = 2; ctx.stroke();
+        for (let r = 12; r < 390; r += 12) {
+          cCtx.beginPath(); cCtx.ellipse(256, 280, r, r * 0.85, 0, 0, Math.PI * 2); cCtx.strokeStyle = 'rgba(92,48,12,0.28)'; cCtx.lineWidth = 2.2; cCtx.stroke();
+          bCtx.beginPath(); bCtx.ellipse(256, 280, r, r * 0.85, 0, 0, Math.PI * 2); bCtx.strokeStyle = 'rgba(70,70,70,0.45)'; bCtx.lineWidth = 2.0; bCtx.stroke();
         }
       } else {
-        for (let y = 0; y < 512; y += 3) {
-          ctx.strokeStyle = 'rgba(110, 62, 18, 0.12)'; ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          for (let x = 0; x <= 512; x += 24) {
-            const dy = Math.sin(x * 0.02 + y * 0.03) * 4;
-            if (x === 0) ctx.moveTo(x, y + dy); else ctx.lineTo(x, y + dy);
-          }
-          ctx.stroke();
+        for (let y = 0; y < s; y += 2) {
+          const tone = Math.sin(y * 0.095 + Math.sin(y * 0.048) * 1.9);
+          const str = 0.08 + Math.max(0, tone) * 0.2;
+          cCtx.strokeStyle = 'rgba(98,52,14,' + str.toFixed(3) + ')'; cCtx.lineWidth = 1.8;
+          bCtx.strokeStyle = 'rgb(95,95,95)'; bCtx.lineWidth = 1.8;
+          rCtx.strokeStyle = 'rgb(198,198,198)'; rCtx.lineWidth = 1.8;
+          [cCtx, bCtx, rCtx].forEach((ctx) => {
+            ctx.beginPath();
+            for (let x = 0; x <= s; x += 16) {
+              const dy = Math.sin(x * 0.016 + y * 0.032) * 4.5;
+              if (x === 0) ctx.moveTo(x, y + dy); else ctx.lineTo(x, y + dy);
+            }
+            ctx.stroke();
+          });
         }
       }
-      const tex = new THREE.CanvasTexture(c);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      return tex;
+      const colorMap = new THREE.CanvasTexture(cc); colorMap.colorSpace = THREE.SRGBColorSpace; colorMap.anisotropy = maxAniso;
+      const bumpMap = new THREE.CanvasTexture(bc); bumpMap.anisotropy = maxAniso;
+      const roughnessMap = new THREE.CanvasTexture(rc); roughnessMap.anisotropy = maxAniso;
+      return { colorMap, bumpMap, roughnessMap };
     }
 
-    // Hàm createWoodBlock(): Tạo khối gỗ hình hộp chữ nhật kích thước ngẫu nhiên
     function createWoodBlock() {
       if (woodBlockGroup) scene.remove(woodBlockGroup);
       const randStep = (min, max, step) => Number((min + Math.floor(Math.random() * (Math.round((max - min) / step) + 1)) * step).toFixed(1));
@@ -368,13 +446,15 @@ export function buildStandaloneLabHtml(): string {
 
       blockFaceStep = 0; blockYawStep = 0; isBlockOnScale = false;
       panTargetDepression = 0; isSettling = false; currentScaleTrialGrams = 0;
+      woodBounceOffset = 0; woodBounceVel = 0;
 
       woodBlockGroup = new THREE.Group();
       woodMeshGroup = new THREE.Group();
-      const sideMat = new THREE.MeshStandardMaterial({ map: makeWoodTexture(false), roughness: 0.72 });
-      const endMat = new THREE.MeshStandardMaterial({ map: makeWoodTexture(true), roughness: 0.78 });
+      const sMaps = makeWoodMaps(false), eMaps = makeWoodMaps(true);
+      const sideMat = new THREE.MeshStandardMaterial({ map: sMaps.colorMap, bumpMap: sMaps.bumpMap, bumpScale: 0.045, roughnessMap: sMaps.roughnessMap, roughness: 0.92 });
+      const endMat = new THREE.MeshStandardMaterial({ map: eMaps.colorMap, bumpMap: eMaps.bumpMap, bumpScale: 0.055, roughnessMap: eMaps.roughnessMap, roughness: 0.95 });
       const core = new THREE.Mesh(
-        new THREE.BoxGeometry(lengthA, heightC, widthB),
+        new RoundedBoxGeometry(lengthA, heightC, widthB, 2, 0.14),
         [endMat, endMat, sideMat, sideMat, sideMat, sideMat]
       );
       core.castShadow = true; core.receiveShadow = true;
@@ -406,34 +486,33 @@ export function buildStandaloneLabHtml(): string {
       woodMeshGroup.position.y = getCurrentBlockExtents().y / 2;
     }
 
-    // Hàm createRuler(): Tạo thước kẻ nhựa xanh lá 0-10 cm
     function createRuler() {
       rulerGroup = new THREE.Group();
       const totalLen = 11.6, widthZ = 2.6, thickness = 0.24;
       const body = new THREE.Mesh(
-        new THREE.BoxGeometry(totalLen, thickness, widthZ),
-        new THREE.MeshPhysicalMaterial({ color: '#16a34a', roughness: 0.26, clearcoat: 0.65, transparent: true, opacity: 0.9 })
+        new RoundedBoxGeometry(totalLen, thickness, widthZ, 2, 0.05),
+        new THREE.MeshPhysicalMaterial({ color: '#16a34a', roughness: 0.2, clearcoat: 0.85, clearcoatRoughness: 0.12, transparent: true, opacity: 0.9 })
       );
       body.position.y = thickness / 2; body.castShadow = true; body.receiveShadow = true;
       rulerGroup.add(body);
 
       const c = document.createElement('canvas'); c.width = 2048; c.height = 512;
       const ctx = c.getContext('2d');
-      ctx.fillStyle = '#1ca650'; ctx.fillRect(0, 0, c.width, c.height);
-      ctx.fillStyle = 'rgba(255,255,255,0.18)'; ctx.fillRect(0, 0, c.width, 190);
+      ctx.fillStyle = '#189e4b'; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.fillStyle = 'rgba(255,255,255,0.22)'; ctx.fillRect(0, 0, c.width, 196);
       const pxPerCm = c.width / 11.6;
       ctx.strokeStyle = '#fff'; ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
       for (let mm = 0; mm <= 100; mm++) {
         const x = (0.8 + mm * 0.1) * pxPerCm;
         const isCm = mm % 10 === 0, isHalf = mm % 5 === 0 && !isCm;
-        ctx.lineWidth = isCm ? 6 : isHalf ? 4.5 : 2.8;
-        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, isCm ? 115 : isHalf ? 82 : 52); ctx.stroke();
-        if (isCm) { ctx.font = 'bold 64px sans-serif'; ctx.fillText(String(mm / 10), x, 126); }
+        ctx.lineWidth = isCm ? 7 : isHalf ? 5 : 3.2;
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, isCm ? 118 : isHalf ? 84 : 54); ctx.stroke();
+        if (isCm) { ctx.font = 'bold 68px sans-serif'; ctx.fillText(String(mm / 10), x, 125); }
       }
-      const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+      const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = maxAniso;
       const face = new THREE.Mesh(
         new THREE.PlaneGeometry(totalLen, widthZ),
-        new THREE.MeshStandardMaterial({ map: tex, roughness: 0.35, polygonOffset: true, polygonOffsetFactor: -1 })
+        new THREE.MeshStandardMaterial({ map: tex, roughness: 0.3, polygonOffset: true, polygonOffsetFactor: -1 })
       );
       face.rotation.x = -Math.PI / 2; face.position.y = thickness + 0.008;
       rulerGroup.add(face);
@@ -441,43 +520,80 @@ export function buildStandaloneLabHtml(): string {
       scene.add(rulerGroup);
     }
 
-    // Hàm createScale(): Tạo cân điện tử vàng-cam, đĩa đỏ, 3 nút và màn hình LCD 7 đoạn
     function createScale() {
       scaleGroup = new THREE.Group();
-      const base = new THREE.Mesh(new THREE.BoxGeometry(14.6, 1.55, 16.4), new THREE.MeshStandardMaterial({ color: '#ea580c', roughness: 0.45 }));
-      base.position.y = 0.95; base.castShadow = true; base.receiveShadow = true; scaleGroup.add(base);
+      const base = new THREE.Mesh(
+        new RoundedBoxGeometry(14.8, 1.45, 16.8, 3, 0.24),
+        new THREE.MeshPhysicalMaterial({ color: '#ea580c', roughness: 0.24, clearcoat: 0.78, clearcoatRoughness: 0.18 })
+      );
+      base.position.set(0, 0.92, 0); base.castShadow = true; base.receiveShadow = true; scaleGroup.add(base);
 
-      const upper = new THREE.Mesh(new THREE.BoxGeometry(13.8, 1.85, 13.6), new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.36 }));
-      upper.position.set(0, 2.6, -1.0); upper.castShadow = true; upper.receiveShadow = true; scaleGroup.add(upper);
+      const footMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.85 });
+      const footGeo = new THREE.CylinderGeometry(0.65, 0.72, 0.24, 16);
+      [[-6,-7],[6,-7],[-6,7],[6,7]].forEach(([fx, fz]) => {
+        const foot = new THREE.Mesh(footGeo, footMat); foot.position.set(fx, 0.12, fz); scaleGroup.add(foot);
+      });
 
+      const yellowMat = new THREE.MeshPhysicalMaterial({ color: '#facc15', roughness: 0.22, clearcoat: 0.82, clearcoatRoughness: 0.15 });
+      const upper = new THREE.Mesh(new RoundedBoxGeometry(13.8, 1.95, 11.8, 3, 0.22), yellowMat);
+      upper.position.set(0, 2.55, -2.0); upper.castShadow = true; upper.receiveShadow = true; scaleGroup.add(upper);
+
+      // Mặt điều khiển nghiêng VỀ PHÍA NGƯỜI DÙNG (+0.35 rad) để màn hình LCD hướng đúng chiều
       const consoleGroup = new THREE.Group();
-      consoleGroup.position.set(0, 2.35, 6.55); consoleGroup.rotation.x = -0.38;
-      consoleGroup.add(new THREE.Mesh(new THREE.BoxGeometry(13.6, 0.85, 3.6), new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.36 })));
+      consoleGroup.position.set(0, 2.05, 5.55); consoleGroup.rotation.x = 0.35;
+      const cBox = new THREE.Mesh(new RoundedBoxGeometry(13.8, 1.5, 4.4, 3, 0.2), yellowMat);
+      cBox.castShadow = true; cBox.receiveShadow = true; consoleGroup.add(cBox);
 
-      lcdCanvas = document.createElement('canvas'); lcdCanvas.width = 512; lcdCanvas.height = 176;
+      const bezel = new THREE.Mesh(
+        new RoundedBoxGeometry(7.0, 0.16, 2.45, 2, 0.06),
+        new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.38, metalness: 0.18 })
+      );
+      bezel.position.set(-2.5, 0.74, -0.1); consoleGroup.add(bezel);
+
+      lcdCanvas = document.createElement('canvas'); lcdCanvas.width = 768; lcdCanvas.height = 256;
       lcdCtx = lcdCanvas.getContext('2d');
-      lcdTexture = new THREE.CanvasTexture(lcdCanvas); lcdTexture.colorSpace = THREE.SRGBColorSpace;
-      const lcd = new THREE.Mesh(new THREE.PlaneGeometry(6.6, 1.75), new THREE.MeshStandardMaterial({ map: lcdTexture, roughness: 0.25 }));
-      lcd.rotation.x = -Math.PI / 2; lcd.position.set(-2.35, 0.545, -0.38);
+      lcdTexture = new THREE.CanvasTexture(lcdCanvas); lcdTexture.colorSpace = THREE.SRGBColorSpace; lcdTexture.anisotropy = maxAniso;
+      lcdMaterial = new THREE.MeshStandardMaterial({ map: lcdTexture, roughness: 0.18, emissive: '#a3e635', emissiveMap: lcdTexture, emissiveIntensity: 1.6 });
+      const lcd = new THREE.Mesh(new THREE.PlaneGeometry(6.35, 1.88), lcdMaterial);
+      lcd.rotation.x = -Math.PI / 2; lcd.position.set(-2.5, 0.835, -0.1);
       consoleGroup.add(lcd);
 
+      const lc = document.createElement('canvas'); lc.width = 512; lc.height = 128;
+      const lctx = lc.getContext('2d'); lctx.fillStyle = '#facc15'; lctx.fillRect(0, 0, 512, 128);
+      lctx.font = 'bold 34px sans-serif'; lctx.textAlign = 'center'; lctx.textBaseline = 'middle';
+      [{t:'TARE',x:96,c:'#991b1b'},{t:'UNITS',x:256,c:'#1e3a8a'},{t:'ON/OFF',x:416,c:'#713f12'}].forEach((it) => {
+        lctx.fillStyle = it.c; lctx.fillText(it.t, it.x, 64);
+      });
+      const lTex = new THREE.CanvasTexture(lc); lTex.colorSpace = THREE.SRGBColorSpace; lTex.anisotropy = maxAniso;
+      const lStrip = new THREE.Mesh(new THREE.PlaneGeometry(5.8, 0.96), new THREE.MeshStandardMaterial({ map: lTex, roughness: 0.35 }));
+      lStrip.rotation.x = -Math.PI / 2; lStrip.position.set(3.65, 0.76, 0.9); consoleGroup.add(lStrip);
+
+      const ringMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.45, metalness: 0.4 });
       const makeBtn = (color, x, action) => {
-        const b = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.68, 0.34, 24), new THREE.MeshStandardMaterial({ color, roughness: 0.32 }));
-        b.position.set(x, 0.52, -0.35); b.userData = { scaleAction: action, baseY: 0.52 };
+        const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.76, 0.12, 24), ringMat);
+        collar.position.set(x, 0.75, -0.35); consoleGroup.add(collar);
+        const b = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.64, 0.34, 24), new THREE.MeshPhysicalMaterial({ color, roughness: 0.25, clearcoat: 0.65 }));
+        b.position.set(x, 0.88, -0.35); b.castShadow = true; b.userData = { scaleAction: action, baseY: 0.88 };
         consoleGroup.add(b); clickableButtons.push(b); return b;
       };
       btnTare = makeBtn('#dc2626', 1.85, 'tare');
-      btnUnits = makeBtn('#2563eb', 3.55, 'units');
-      btnOnOff = makeBtn('#eab308', 5.25, 'power');
+      btnUnits = makeBtn('#2563eb', 3.65, 'units');
+      btnOnOff = makeBtn('#eab308', 5.45, 'power');
       scaleGroup.add(consoleGroup);
+
+      const well = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.5, 0.24, 32), new THREE.MeshStandardMaterial({ color: '#ca8a04', roughness: 0.45 }));
+      well.position.set(0, 3.55, PAN_OFFSET_Z); scaleGroup.add(well);
 
       scalePanGroup = new THREE.Group();
       scalePanGroup.position.set(0, PAN_BASE_TOP_Y, PAN_OFFSET_Z);
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 0.9, 24), new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.9, roughness: 0.2 }));
+      stem.position.y = -0.6; scalePanGroup.add(stem);
+
       const pan = new THREE.Mesh(
-        new THREE.CylinderGeometry(PAN_RADIUS, PAN_RADIUS * 0.94, 0.58, 48),
-        new THREE.MeshPhysicalMaterial({ color: '#dc2626', roughness: 0.3, clearcoat: 0.45 })
+        new THREE.CylinderGeometry(PAN_RADIUS, PAN_RADIUS * 0.94, 0.56, 48),
+        new THREE.MeshPhysicalMaterial({ color: '#dc2626', metalness: 0.66, roughness: 0.2, clearcoat: 0.58, clearcoatRoughness: 0.14 })
       );
-      pan.position.y = -0.29; pan.castShadow = true; pan.receiveShadow = true;
+      pan.position.y = -0.28; pan.castShadow = true; pan.receiveShadow = true;
       scalePanGroup.add(pan);
 
       panHighlightRing = new THREE.Mesh(
@@ -492,7 +608,6 @@ export function buildStandaloneLabHtml(): string {
       scene.add(scaleGroup);
     }
 
-    // Vẽ đường gióng đứt nét khi đo cạnh
     function createAlignmentGuides() {
       const mkLine = (c) => {
         const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0,0,1)]), new THREE.LineDashedMaterial({ color: c, dashSize: 0.3, gapSize: 0.18 }));
@@ -555,49 +670,43 @@ export function buildStandaloneLabHtml(): string {
       '8': [1,1,1,1,1,1,1], '9': [1,1,1,1,0,1,1], '-': [0,0,0,0,0,0,1], ' ': [0,0,0,0,0,0,0]
     };
     function drawSeg(ctx, x, y, w, h, ch) {
-      const s = SEG_MAP[ch] || SEG_MAP[' '], t = 10, hh = h / 2;
-      const hs = (sx, sy, sw, on) => {
-        ctx.fillStyle = on ? '#14220a' : 'rgba(20,34,10,0.09)';
-        ctx.fillRect(sx + 4, sy, sw - 8, t);
-      };
-      const vs = (sx, sy, sh, on) => {
-        ctx.fillStyle = on ? '#14220a' : 'rgba(20,34,10,0.09)';
-        ctx.fillRect(sx, sy + 4, t, sh - 8);
-      };
+      const s = SEG_MAP[ch] || SEG_MAP[' '], t = 15, hh = h / 2;
+      const hs = (sx, sy, sw, on) => { ctx.fillStyle = on ? '#091303' : 'rgba(15,28,6,0.08)'; ctx.fillRect(sx + 6, sy, sw - 12, t); };
+      const vs = (sx, sy, sh, on) => { ctx.fillStyle = on ? '#091303' : 'rgba(15,28,6,0.08)'; ctx.fillRect(sx, sy + 6, t, sh - 12); };
       hs(x, y, w, s[0]); vs(x + w - t, y, hh, s[1]); vs(x + w - t, y + hh, hh, s[2]);
       hs(x, y + h - t, w, s[3]); vs(x, y + hh, hh, s[4]); vs(x, y, hh, s[5]); hs(x, y + hh - t / 2, w, s[6]);
     }
 
-    // Hàm updateScaleDisplay(): Vẽ LCD xanh lá và số 7 đoạn
     function updateScaleDisplay() {
       const ctx = lcdCtx, w = lcdCanvas.width, h = lcdCanvas.height;
       if (!scaleOn) {
-        ctx.fillStyle = '#4b5548'; ctx.fillRect(0, 0, w, h); lcdTexture.needsUpdate = true; return;
+        ctx.fillStyle = '#434d40'; ctx.fillRect(0, 0, w, h); lcdMaterial.emissiveIntensity = 0; lcdTexture.needsUpdate = true; return;
       }
-      ctx.fillStyle = '#a3cc49'; ctx.fillRect(0, 0, w, h);
+      lcdMaterial.emissiveIntensity = 1.6;
+      ctx.fillStyle = '#9fd13b'; ctx.fillRect(0, 0, w, h);
       let val = displayGrams - tareOffsetGrams, dec = 1;
       if (scaleUnit === 'kg') { val /= 1000; dec = 3; }
       else if (scaleUnit === 'oz') { val /= 28.3495; dec = 2; }
       if (Math.abs(val) < 0.0005) val = 0;
 
-      ctx.fillStyle = '#1b2b10';
-      ctx.font = 'bold 20px sans-serif'; ctx.textAlign = 'left';
-      if (Math.abs(tareOffsetGrams) > 0.01) ctx.fillText('TARE', 22, 28);
-      if (!isSettling) ctx.fillText('STABLE', 100, 28);
+      ctx.fillStyle = '#0f1c06';
+      ctx.font = 'bold 28px sans-serif'; ctx.textAlign = 'left';
+      if (Math.abs(tareOffsetGrams) > 0.01) ctx.fillText('TARE', 30, 42);
+      if (!isSettling) ctx.fillText('STABLE', 142, 42);
 
       const formatted = val.toFixed(dec), digits = formatted.replace('.', '').padStart(4, ' ');
-      const dw = 54, dh = 92, gap = 16, rightX = 398, topY = 46;
+      const dw = 82, dh = 136, gap = 24, rightX = 602, topY = 68;
       for (let i = 0; i < digits.length; i++) {
         const ch = digits[digits.length - 1 - i];
         const dx = rightX - (i + 1) * dw - i * gap;
         drawSeg(ctx, dx, topY, dw, dh, ch);
         if (i === dec) {
-          ctx.fillStyle = '#14220a'; ctx.beginPath();
-          ctx.arc(dx + dw + gap * 0.5, topY + dh - 6, 5.5, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#091303'; ctx.beginPath();
+          ctx.arc(dx + dw + gap * 0.5, topY + dh - 9, 8.5, 0, Math.PI * 2); ctx.fill();
         }
       }
-      ctx.fillStyle = '#14220a'; ctx.font = 'bold 42px sans-serif'; ctx.textAlign = 'left';
-      ctx.fillText(scaleUnit, 418, 128);
+      ctx.fillStyle = '#091303'; ctx.font = 'bold 64px sans-serif'; ctx.textAlign = 'left';
+      ctx.fillText(scaleUnit, 634, 188);
       lcdTexture.needsUpdate = true;
     }
 
@@ -608,7 +717,6 @@ export function buildStandaloneLabHtml(): string {
       return currentScaleTrialGrams;
     }
 
-    // Hàm setupInteraction(): Raycaster kéo thả, bấm nút cân và phím tắt R/F/Q
     function setupInteraction() {
       const dom = renderer.domElement;
       const updPtr = (e) => {
@@ -632,12 +740,16 @@ export function buildStandaloneLabHtml(): string {
         const wd = wh.length ? wh[0].distance : Infinity, rd = rh.length ? rh[0].distance : Infinity;
         if (wd < rd && wd < Infinity) {
           dragTarget = 'wood'; isDragging = true; controls.enabled = false;
+          woodBounceOffset = woodBounceVel = 0;
+          dragTargetX = woodBlockGroup.position.x; dragTargetZ = woodBlockGroup.position.z;
           dragPlane.set(new THREE.Vector3(0, 1, 0), -woodBlockGroup.position.y);
           if (raycaster.ray.intersectPlane(dragPlane, intersectPt)) dragOffset.copy(woodBlockGroup.position).sub(intersectPt);
           dragTargetLiftY = 0.85;
           if (isBlockOnScale) { isBlockOnScale = false; panTargetDepression = 0; displayGrams = 0; isSettling = false; updateScaleDisplay(); }
         } else if (rd < Infinity) {
           dragTarget = 'ruler'; isDragging = true; controls.enabled = false;
+          rulerBounceOffset = rulerBounceVel = 0;
+          dragTargetX = rulerGroup.position.x; dragTargetZ = rulerGroup.position.z;
           dragPlane.set(new THREE.Vector3(0, 1, 0), 0);
           if (raycaster.ray.intersectPlane(dragPlane, intersectPt)) dragOffset.copy(rulerGroup.position).sub(intersectPt);
           dragTargetLiftY = 0.35;
@@ -648,18 +760,8 @@ export function buildStandaloneLabHtml(): string {
         if (!isDragging) return;
         updPtr(e); raycaster.setFromCamera(pointer, camera);
         if (raycaster.ray.intersectPlane(dragPlane, intersectPt)) {
-          const nx = THREE.MathUtils.clamp(intersectPt.x + dragOffset.x, -20.5, 20.5);
-          const nz = THREE.MathUtils.clamp(intersectPt.z + dragOffset.z, -11.5, 11.5);
-          if (dragTarget === 'wood') {
-            woodBlockGroup.position.x = nx; woodBlockGroup.position.z = nz;
-            const over = Math.hypot(nx - SCALE_POS_X, nz - (SCALE_POS_Z + PAN_OFFSET_Z)) <= PAN_RADIUS + 1.1;
-            panHighlightRing.material.opacity = over ? 0.72 : 0;
-            woodBlockGroup.position.y = (over ? PAN_BASE_TOP_Y : 0) + dragLiftY;
-            updateAlignmentGuides();
-          } else {
-            rulerGroup.position.x = nx; rulerGroup.position.z = nz; rulerGroup.position.y = dragLiftY;
-            updateAlignmentGuides();
-          }
+          dragTargetX = THREE.MathUtils.clamp(intersectPt.x + dragOffset.x, -20.5, 20.5);
+          dragTargetZ = THREE.MathUtils.clamp(intersectPt.z + dragOffset.z, -11.5, 11.5);
         }
       });
 
@@ -667,17 +769,21 @@ export function buildStandaloneLabHtml(): string {
         if (!isDragging) return;
         if (dragTarget === 'wood') {
           panHighlightRing.material.opacity = 0;
-          const over = Math.hypot(woodBlockGroup.position.x - SCALE_POS_X, woodBlockGroup.position.z - (SCALE_POS_Z + PAN_OFFSET_Z)) <= PAN_RADIUS + 1.1;
+          const over = Math.hypot(dragTargetX - SCALE_POS_X, dragTargetZ - (SCALE_POS_Z + PAN_OFFSET_Z)) <= PAN_RADIUS + 1.1;
           if (over) {
             woodBlockGroup.position.set(SCALE_POS_X, PAN_BASE_TOP_Y - 0.14, SCALE_POS_Z + PAN_OFFSET_Z);
             isBlockOnScale = true; panTargetDepression = 0.14;
+            woodBounceOffset = 0.55; woodBounceVel = -5.8;
             if (scaleOn) triggerWeighing();
           } else {
-            woodBlockGroup.position.y = 0; isBlockOnScale = false; panTargetDepression = 0;
+            woodBlockGroup.position.set(dragTargetX, 0, dragTargetZ); isBlockOnScale = false; panTargetDepression = 0;
+            woodBounceOffset = 0.45; woodBounceVel = -5.2;
           }
           updateAlignmentGuides();
         } else {
-          rulerGroup.position.y = 0; updateAlignmentGuides();
+          rulerGroup.position.set(dragTargetX, 0, dragTargetZ);
+          rulerBounceOffset = 0.25; rulerBounceVel = -3.8;
+          updateAlignmentGuides();
         }
         isDragging = false; dragTarget = null; dragLiftY = 0; dragTargetLiftY = 0; controls.enabled = true;
       });
@@ -690,13 +796,15 @@ export function buildStandaloneLabHtml(): string {
       });
 
       window.addEventListener('resize', () => {
-        camera.aspect = container.clientWidth / container.clientHeight;
-        camera.updateProjectionMatrix();
-        renderer.setSize(container.clientWidth, container.clientHeight);
+        const w = container.clientWidth, h = container.clientHeight;
+        camera.aspect = w / h; camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+        if (composer) composer.setSize(w, h);
+        if (ssaoPass) ssaoPass.setSize(w, h);
+        if (bloomPass) bloomPass.resolution.set(w, h);
       });
     }
 
-    // Giao diện Bảng số liệu & Kiểm tra
     const inpA = document.getElementById('inp-a'), inpB = document.getElementById('inp-b');
     const inpC = document.getElementById('inp-c'), inpM = document.getElementById('inp-m');
     const outV = document.getElementById('out-v'), outD = document.getElementById('out-d'), outDkg = document.getElementById('out-dkg');
@@ -773,6 +881,7 @@ export function buildStandaloneLabHtml(): string {
     document.getElementById('btn-measure-once').onclick = () => {
       if (trials.length >= 3) trials.length = 0;
       woodBlockGroup.position.set(SCALE_POS_X, PAN_BASE_TOP_Y - 0.14, SCALE_POS_Z + PAN_OFFSET_Z);
+      woodBounceOffset = 0.5; woodBounceVel = -5.5;
       isBlockOnScale = true; panTargetDepression = 0.14; scaleOn = true; tareOffsetGrams = 0; scaleUnit = 'g';
       const val = triggerWeighing();
       trials.push(val); renderTrials(); updateAlignmentGuides();
@@ -783,30 +892,58 @@ export function buildStandaloneLabHtml(): string {
       inpM.value = avg.toFixed(1); recalcTable();
     };
 
-    // Khởi chạy toàn bộ mô phỏng
+    function stepBounce(off, vel, dt) {
+      if (off <= 0.001 && Math.abs(vel) <= 0.01) return [0, 0];
+      let nv = vel - 42 * dt, no = off + nv * dt;
+      if (no <= 0) { no = 0; nv = Math.abs(nv) * 0.36; if (nv < 0.35) nv = 0; }
+      return [no, nv];
+    }
+
     initScene(); createLabRoom(); createRuler(); createScale(); createAlignmentGuides(); createWoodBlock(); setupInteraction();
 
     const clock = new THREE.Clock();
     function animate() {
       requestAnimationFrame(animate);
+      const t0 = performance.now();
       const dt = Math.min(0.05, clock.getDelta());
-      if (isDragging) dragLiftY = THREE.MathUtils.damp(dragLiftY, dragTargetLiftY, 16, dt);
+      if (isDragging) {
+        dragLiftY = THREE.MathUtils.damp(dragLiftY, dragTargetLiftY, 18, dt);
+        if (dragTarget === 'wood') {
+          woodBlockGroup.position.x = THREE.MathUtils.damp(woodBlockGroup.position.x, dragTargetX, 24, dt);
+          woodBlockGroup.position.z = THREE.MathUtils.damp(woodBlockGroup.position.z, dragTargetZ, 24, dt);
+          const over = Math.hypot(woodBlockGroup.position.x - SCALE_POS_X, woodBlockGroup.position.z - (SCALE_POS_Z + PAN_OFFSET_Z)) <= PAN_RADIUS + 1.1;
+          panHighlightRing.material.opacity = over ? 0.72 : 0;
+          woodBlockGroup.position.y = (over ? PAN_BASE_TOP_Y : 0) + dragLiftY;
+          updateAlignmentGuides();
+        } else {
+          rulerGroup.position.x = THREE.MathUtils.damp(rulerGroup.position.x, dragTargetX, 24, dt);
+          rulerGroup.position.z = THREE.MathUtils.damp(rulerGroup.position.z, dragTargetZ, 24, dt);
+          rulerGroup.position.y = dragLiftY;
+          updateAlignmentGuides();
+        }
+      } else {
+        [woodBounceOffset, woodBounceVel] = stepBounce(woodBounceOffset, woodBounceVel, dt);
+        [rulerBounceOffset, rulerBounceVel] = stepBounce(rulerBounceOffset, rulerBounceVel, dt);
+        rulerGroup.position.y = rulerBounceOffset;
+      }
+
       panDepression = THREE.MathUtils.damp(panDepression, panTargetDepression, 14, dt);
       scalePanGroup.position.y = PAN_BASE_TOP_Y - panDepression;
-      if (isBlockOnScale && !isDragging) woodBlockGroup.position.y = PAN_BASE_TOP_Y - panDepression;
+      if (!isDragging) woodBlockGroup.position.y = (isBlockOnScale ? PAN_BASE_TOP_Y - panDepression : 0) + woodBounceOffset;
 
       if (isSettling && scaleOn) {
         scaleSettleTimer -= dt;
-        if (scaleSettleTimer > 0) {
-          displayGrams = Math.max(0, currentScaleTrialGrams + (Math.random() - 0.5) * 8.5 * (scaleSettleTimer / 0.72));
-        } else {
-          isSettling = false; displayGrams = currentScaleTrialGrams;
-        }
+        if (scaleSettleTimer > 0) displayGrams = Math.max(0, currentScaleTrialGrams + (Math.random() - 0.5) * 8.5 * (scaleSettleTimer / 0.72));
+        else { isSettling = false; displayGrams = currentScaleTrialGrams; }
         updateScaleDisplay();
       }
       if (cameraAnimating) {
-        camera.position.lerp(cameraTargetPos, 0.1);
-        controls.target.lerp(cameraTargetLook, 0.1);
+        camera.position.x = THREE.MathUtils.damp(camera.position.x, cameraTargetPos.x, 7, dt);
+        camera.position.y = THREE.MathUtils.damp(camera.position.y, cameraTargetPos.y, 7, dt);
+        camera.position.z = THREE.MathUtils.damp(camera.position.z, cameraTargetPos.z, 7, dt);
+        controls.target.x = THREE.MathUtils.damp(controls.target.x, cameraTargetLook.x, 7, dt);
+        controls.target.y = THREE.MathUtils.damp(controls.target.y, cameraTargetLook.y, 7, dt);
+        controls.target.z = THREE.MathUtils.damp(controls.target.z, cameraTargetLook.z, 7, dt);
         if (camera.position.distanceTo(cameraTargetPos) < 0.08) cameraAnimating = false;
       }
       if (isMeasuringWithRuler) {
@@ -818,7 +955,20 @@ export function buildStandaloneLabHtml(): string {
         }
       }
       controls.update();
-      renderer.render(scene, camera);
+      if (usePostProcessing && composer) composer.render();
+      else renderer.render(scene, camera);
+
+      if (perfTier < 2) {
+        perfSampleFrames++; perfAccumMs += performance.now() - t0;
+        if (perfSampleFrames >= 48) {
+          const avg = perfAccumMs / perfSampleFrames;
+          perfSampleFrames = 0; perfAccumMs = 0;
+          if (avg > 27.5) {
+            if (perfTier === 0 && ssaoPass) { perfTier = 1; ssaoPass.enabled = false; }
+            else { perfTier = 2; usePostProcessing = false; renderer.setPixelRatio(1); keyLight.shadow.mapSize.set(1024, 1024); }
+          }
+        }
+      }
     }
     animate();
   </script>
